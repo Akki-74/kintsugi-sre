@@ -52,6 +52,8 @@ COPY --from=python-builder /opt/venv /opt/venv
 # Copy runtime backend, Phase 2 LangGraph agent, and required Phase 1 / benchmark assets
 COPY --chown=appuser:appuser backend/ ./backend/
 COPY --chown=appuser:appuser phase2_remediation/ ./phase2_remediation/
+COPY --chown=appuser:appuser phase1_prediction/live_features.py phase1_prediction/data_pipeline.py ./phase1_prediction/
+COPY --chown=appuser:appuser phase1_prediction/dataset/k8s_multimodal_replay_holdout.csv ./phase1_prediction/dataset/
 COPY --chown=appuser:appuser phase1_prediction/__init__.py ./phase1_prediction/__init__.py
 COPY --chown=appuser:appuser phase1_prediction/saved_models/ ./phase1_prediction/saved_models/
 COPY --chown=appuser:appuser phase1_prediction/plots/ ./phase1_prediction/plots/

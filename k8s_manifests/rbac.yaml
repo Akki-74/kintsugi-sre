@@ -5,36 +5,34 @@ metadata:
   namespace: hipster
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+kind: Role
 metadata:
   name: kintsugi-remediation-role
+  namespace: hipster
 rules:
   # Pod operations (Restarting crashing pods, inspecting logs)
   - apiGroups: [""]
     resources: ["pods", "pods/log"]
-    verbs: ["get", "list", "watch", "delete"]
-  # Node operations (Cordoning degraded worker nodes)
-  - apiGroups: [""]
-    resources: ["nodes"]
-    verbs: ["get", "list", "patch"]
+    verbs: ["get", "list"]
   # Deployment operations (Horizontal scaling, resource patch limits)
   - apiGroups: ["apps"]
     resources: ["deployments", "deployments/scale"]
-    verbs: ["get", "list", "watch", "patch", "update"]
-  # Traffic Shaping (NetworkPolicy injection)
-  - apiGroups: ["networking.k8s.io"]
-    resources: ["networkpolicies"]
-    verbs: ["get", "list", "create", "patch", "delete"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    resourceNames: ["frontend", "checkoutservice", "cartservice", "paymentservice", "productcatalogservice", "currencyservice", "shippingservice", "recommendationservice", "adservice", "emailservice"]
+    verbs: ["patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
+kind: RoleBinding
 metadata:
   name: kintsugi-remediation-binding
+  namespace: hipster
 subjects:
   - kind: ServiceAccount
     name: kintsugi-sre-agent
     namespace: hipster
 roleRef:
-  kind: ClusterRole
+  kind: Role
   name: kintsugi-remediation-role
   apiGroup: rbac.authorization.k8s.io

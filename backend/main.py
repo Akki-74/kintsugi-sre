@@ -5,6 +5,8 @@ Bridges Phase 1 Multi-Modal Predictions, Phase 2 LangGraph Agent,
 and the React SRE Command Center UI.
 """
 
+import hmac
+import os
 import sys
 import json
 import asyncio
@@ -20,7 +22,7 @@ except ImportError:
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import Depends, Header, HTTPException, FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
@@ -154,13 +156,14 @@ def health():
     llm_info = engine.agent.llm_client.get_status() if hasattr(engine.agent, "llm_client") else {}
     prom_reachable = (
         getattr(engine.agent.prometheus, "is_reachable", False)
-        if hasattr(engine.agent, "prometheus") and engine.agent.prometheus
+        if engine.live and hasattr(engine.agent, "prometheus") and engine.agent.prometheus
         else False
     )
     is_connected = bool(getattr(engine.agent.k8s, "is_connected", False))
     return {
         "status": "healthy",
-        "cluster_mode": "LIVE_K8S" if is_connected else "STANDALONE",
+        "cluster_mode": ("LIVE_K8S" if is_connected else "DISCONNECTED") if engine.live else "REPLAY",
+        "live_mode": engine.live,
         "raw_mode": engine.agent.k8s.mode,
         "is_k8s_connected": is_connected,
         "prometheus_reachable": prom_reachable,
@@ -170,7 +173,19 @@ def health():
     }
 
 
-@app.post("/api/agent/backend")
+def authorize_operator(authorization: str = Header(default="")):
+    if engine.live:
+        token = os.environ.get("KINTSUGI_OPERATOR_TOKEN", "")
+        if not token or not hmac.compare_digest(authorization.encode(), f"Bearer {token}".encode()):
+            raise HTTPException(403, "A live operator token is required")
+
+
+def serialized(operation, *args):
+    with engine.lock:
+        return operation(*args)
+
+
+@app.post("/api/agent/backend", dependencies=[Depends(authorize_operator)])
 def set_agent_backend(req: BackendRequest):
     """Switch LLM backend between Groq and LM Studio."""
     active = engine.set_llm_backend(req.backend)
@@ -234,15 +249,20 @@ def get_benchmark_results():
     }
 
 
-@app.post("/api/chaos/inject")
+@app.post("/api/chaos/inject", dependencies=[Depends(authorize_operator)])
 async def inject_chaos(req: ChaosRequest):
     """Trigger manual chaos injection on a specific microservice."""
     fault = req.fault_type or req.scenario or req.fault or "cpu_contention"
-    result = await asyncio.to_thread(engine.inject_chaos, req.service, fault)
+    if engine.live:
+        raise HTTPException(409, "Scenario playback requires replay mode")
+    try:
+        result = await asyncio.to_thread(serialized, engine.inject_chaos, req.service, fault)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     return result
 
 
-@app.post("/api/agent/mode")
+@app.post("/api/agent/mode", dependencies=[Depends(authorize_operator)])
 async def set_agent_mode(req: ModeRequest):
     """Toggle between Autonomous mode and Human-in-the-Loop mode."""
     if req.autonomous is not None:
@@ -251,25 +271,25 @@ async def set_agent_mode(req: ModeRequest):
         val = (str(req.mode).upper() == "AUTONOMOUS")
     else:
         val = not engine.autonomous_mode
-    engine.set_autonomous_mode(val)
+    await asyncio.to_thread(serialized, engine.set_autonomous_mode, val)
     return {
         "autonomous_mode": engine.autonomous_mode,
         "agent_mode": "AUTONOMOUS" if engine.autonomous_mode else "HUMAN_IN_THE_LOOP"
     }
 
 
-@app.post("/api/agent/approve")
+@app.post("/api/agent/approve", dependencies=[Depends(authorize_operator)])
 async def approve_action(body: Optional[Dict[str, Any]] = None):
     """Operator approval in Human-in-the-Loop mode."""
     if body and body.get("approved") is False:
-        return await asyncio.to_thread(engine.reject_pending_plan)
-    return await asyncio.to_thread(engine.approve_pending_plan)
+        return await asyncio.to_thread(serialized, engine.reject_pending_plan, (body or {}).get("plan_id"))
+    return await asyncio.to_thread(serialized, engine.approve_pending_plan, (body or {}).get("plan_id"))
 
 
-@app.post("/api/agent/reject")
-async def reject_action():
+@app.post("/api/agent/reject", dependencies=[Depends(authorize_operator)])
+async def reject_action(body: Optional[Dict[str, Any]] = None):
     """Operator rejection in Human-in-the-Loop mode."""
-    return await asyncio.to_thread(engine.reject_pending_plan)
+    return await asyncio.to_thread(serialized, engine.reject_pending_plan, (body or {}).get("plan_id"))
 
 
 @app.get("/api/cluster/snapshot")

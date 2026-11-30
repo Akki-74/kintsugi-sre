@@ -1,0 +1,32 @@
+{
+  "frontend": [
+    "Serving product page started",
+    "GetProduct start",
+    "Placing order started",
+    "Order placed complete"
+  ],
+  "checkoutservice": [
+    "Start charge card",
+    "Charge successfully",
+    "Start charge card",
+    "Charge successfully"
+  ],
+  "cartservice": [],
+  "emailservice": [],
+  "currencyservice": [],
+  "recommendationservice": [],
+  "paymentservice": [],
+  "productcatalogservice": [
+    "Query product with name",
+    "Query product successfully",
+    "Query product with name",
+    "Query product successfully"
+  ],
+  "shippingservice": [],
+  "adservice": [
+    "Received ad request",
+    "No context provided",
+    "Received ad request",
+    "No context provided"
+  ]
+}

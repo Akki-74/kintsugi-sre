@@ -31,6 +31,15 @@ spec:
           ports:
             - containerPort: 8000
           env:
+            - name: KINTSUGI_MODE
+              value: live
+            - name: PROMETHEUS_URL
+              value: http://monitoring-kube-prometheus-prometheus.monitoring:9090
+            - name: KINTSUGI_OPERATOR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: kintsugi-operator
+                  key: token
             - name: LM_STUDIO_BASE_URL
               value: "http://host.docker.internal:1234/v1"
             - name: GROQ_API_KEY

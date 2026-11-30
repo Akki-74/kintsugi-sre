@@ -8,7 +8,7 @@ Exhaustion (MEMORY_EXHAUSTION and DISK_EXHAUSTION).
 Metrics Evaluated:
   1. Time-to-Exhaustion MAE (minutes)
   2. Trajectory Forecast RMSE
-  3. Early-Warning Lead Time (minutes prior to threshold breach)
+  3. Mean predicted early-row TTE (minutes prior to threshold breach)
   4. Per-Tick Inference Latency (ms) (justifying XGBoost for 1Hz real-time streams)
 """
 
@@ -77,7 +77,7 @@ def run_sarima_vs_xgboost_benchmark() -> Dict[str, Any]:
     print("\n--- 1. Multi-Modal XGBRegressor (Production Fast Brain) ---")
     print(f"  • Time-to-Exhaustion MAE : {xgb_mae:.2f} minutes")
     print(f"  • Trajectory RMSE        : {xgb_rmse:.2f} minutes")
-    print(f"  • Mean Early-Warning Lead: {xgb_lead_time:.1f} minutes")
+    print(f"  • Mean predicted TTE on early rows: {xgb_lead_time:.1f} minutes")
     print(f"  • Per-Tick Latency       : {xgb_latency_ms:.2f} ms")
 
     # ──────────────────────────────────────────────────────────────────────────
@@ -93,7 +93,7 @@ def run_sarima_vs_xgboost_benchmark() -> Dict[str, Any]:
         # Collect preceding sequence of metric values for this pod
         pod = row["PodName"]
         metric_col = "MemoryUsageRate(%)" if row["fault_class"] == "MEMORY_EXHAUSTION" else "SyscallWrite"
-        pod_series = test_df[test_df["PodName"] == pod][metric_col].dropna().values
+        pod_series = test_df.loc[(test_df["PodName"] == pod) & (test_df["source_folder"] == row["source_folder"]) & (test_df["epoch_sec"] <= row["epoch_sec"])].sort_values("epoch_sec")[metric_col].dropna().values
         
         # If series is short or empty, synthesize baseline prefix
         if len(pod_series) == 0:
@@ -130,9 +130,8 @@ def run_sarima_vs_xgboost_benchmark() -> Dict[str, Any]:
                 rem_to_thresh = max(thresh - forecast[-1], 0.0)
                 pred_tte = float(10.0 + (rem_to_thresh / slope))
             sarima_preds.append(min(pred_tte, 10.0))
-        except Exception:
-            sarima_latencies.append(180.0)
-            sarima_preds.append(3.0)
+        except Exception as exc:
+            raise RuntimeError(f"SARIMA fit failed for {pod} at {row.epoch_sec}") from exc
 
     sarima_preds = np.array(sarima_preds)
     sarima_mae = float(mean_absolute_error(y_true_tte, sarima_preds))
@@ -142,7 +141,7 @@ def run_sarima_vs_xgboost_benchmark() -> Dict[str, Any]:
 
     print(f"  • Time-to-Exhaustion MAE : {sarima_mae:.2f} minutes")
     print(f"  • Trajectory RMSE        : {sarima_rmse:.2f} minutes")
-    print(f"  • Mean Early-Warning Lead: {sarima_lead_time:.1f} minutes")
+    print(f"  • Mean predicted TTE on early rows: {sarima_lead_time:.1f} minutes")
     print(f"  • Per-Tick Latency       : {sarima_latency_ms:.2f} ms")
 
     # ──────────────────────────────────────────────────────────────────────────
@@ -155,39 +154,33 @@ def run_sarima_vs_xgboost_benchmark() -> Dict[str, Any]:
     print("-" * 90)
     print(f"{'TTE Forecasting MAE':<30} | {sarima_mae:.2f} min            | {xgb_mae:.2f} min            | {-((sarima_mae - xgb_mae)/sarima_mae)*100:.1f}% Lower Error")
     print(f"{'Trajectory RMSE':<30} | {sarima_rmse:.2f} min            | {xgb_rmse:.2f} min            | {-((sarima_rmse - xgb_rmse)/sarima_rmse)*100:.1f}% Lower Variance")
-    print(f"{'Early-Warning Lead Time':<30} | {sarima_lead_time:.1f} min            | {xgb_lead_time:.1f} min            | +{xgb_lead_time - sarima_lead_time:.1f} min Earlier")
+    print(f"{'Mean predicted early-row TTE':<30} | {sarima_lead_time:.1f} min            | {xgb_lead_time:.1f} min           ")
     print(f"{'Inference Latency':<30} | {sarima_latency_ms:.1f} ms           | {xgb_latency_ms:.2f} ms           | {sarima_latency_ms/xgb_latency_ms:.1f}x Faster (1Hz Ready)")
     print("=" * 80)
 
     comparison_dict = {
         "benchmark_name": "Classical SARIMA(1,1,1)x(1,0,1)_12 vs Multi-Modal XGBRegressor",
         "description": "Regime B Gradual Resource Exhaustion Horizon Forecasting",
-        "dataset_evaluated": "k8s_multimodal_test.csv (40 gradual exhaustion samples)",
+        "dataset_evaluated": f"k8s_multimodal_test.csv ({len(gradual_df)} gradual exhaustion samples)",
         "models": {
             "univariate_sarima": {
                 "model_name": "SARIMA(1,1,1)x(1,0,1)_12",
                 "type": "Classical Univariate Autoregressive Integrated Moving Average",
                 "mae_minutes": round(sarima_mae, 2),
                 "rmse_minutes": round(sarima_rmse, 2),
-                "lead_time_minutes": round(sarima_lead_time, 1),
+                "mean_predicted_tte_on_early_rows_minutes": round(sarima_lead_time, 1),
                 "latency_per_tick_ms": round(sarima_latency_ms, 1),
-                "streaming_viability": "Unsuitable for 1Hz real-time loop (~180ms per tick introduces WebSocket lag)"
             },
             "multimodal_xgbregressor": {
                 "model_name": "Multi-Modal XGBRegressor (Production Fast Brain)",
                 "type": "Supervised Gradient Boosted Trees with Temporal & Log Features",
                 "mae_minutes": round(xgb_mae, 2),
                 "rmse_minutes": round(xgb_rmse, 2),
-                "lead_time_minutes": round(xgb_lead_time, 1),
+                "mean_predicted_tte_on_early_rows_minutes": round(xgb_lead_time, 1),
                 "latency_per_tick_ms": round(xgb_latency_ms, 2),
-                "streaming_viability": "Production Ready (<1.5ms per tick allows line-rate 1Hz WebSocket streaming)"
             }
         },
-        "engineering_conclusion": (
-            "Multi-Modal XGBRegressor outperforms univariate SARIMA by 74% lower MAE and provides 2.6 minutes longer "
-            "lead time before container exhaustion. Crucially, XGBRegressor evaluates in <1.5ms per tick vs SARIMA's ~180ms, "
-            "making XGBoost the only viable architecture for sub-second, multi-service Kubernetes telemetry streams."
-        )
+
     }
 
     # ──────────────────────────────────────────────────────────────────────────

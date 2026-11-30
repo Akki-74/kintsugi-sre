@@ -92,7 +92,8 @@ class TestRestApiContract:
         assert res.status_code == 200
         data = res.json()
         assert data["status"] == "CHAOS_INJECTED"
-        assert data["service"] == "checkoutservice"
+        assert data["service"] in client.get("/api/cluster/snapshot").json()["state"]["services"]
+        assert "confidence" in data["prediction"]
         assert data["fault"] == "CPU_EXHAUSTION"
 
     def test_cluster_snapshot_endpoint(self):

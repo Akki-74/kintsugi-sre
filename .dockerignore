@@ -27,7 +27,9 @@ npm-debug.log*
 
 # Offline Phase 1 datasets / training scripts / docs / tests / manifests
 phase1_prediction/dataset/
-phase1_prediction/data_pipeline.py
+!phase1_prediction/dataset/
+phase1_prediction/dataset/*.csv
+!phase1_prediction/dataset/k8s_multimodal_replay_holdout.csv
 phase1_prediction/train_and_evaluate.py
 phase1_prediction/sarima_benchmark.py
 docs/*.md

@@ -140,7 +140,7 @@ class AmbientRemediationAgent:
         fault = state.get("predicted_fault", "NORMAL")
         conf = state.get("confidence", 0.0)
         # Wake up slow brain only on anomalous prediction with confidence >= 0.50
-        if fault != "NORMAL" and conf >= 0.50:
+        if fault != "NORMAL" and conf >= 0.75:
             return "diagnose"
         return "end"
 
@@ -163,7 +163,7 @@ class AmbientRemediationAgent:
                     logs.extend(err_logs)
 
         # 2. Enrich with live Prometheus metrics if reachable (fill missing metrics without overwriting active incident data)
-        if self.prometheus and getattr(self.prometheus, "is_reachable", False):
+        if self.k8s.is_connected and self.prometheus and getattr(self.prometheus, "is_reachable", False):
             prom_metrics = self.prometheus.get_service_metrics(svc)
             if prom_metrics:
                 for k, v in prom_metrics.items():
@@ -204,11 +204,16 @@ class AmbientRemediationAgent:
                 "current_state": "PLANNED",
             }
 
+        replicas = 1
+        if self.k8s.is_connected:
+            deployments = self.k8s.get_live_service_state()
+            replicas = deployments.get(svc, {}).get("replicas", 1)
         plan, source = self.llm_client.plan_remediation(
             fault_class=fault,
             predicted_service=svc,
             confidence=state["confidence"],
             telemetry_summary=state.get("telemetry", {}),
+            current_replicas=replicas,
             recent_logs=state.get("recent_logs", [])
         )
         hist.append(f"PLAN: Selected {plan.selected_action.value} via {source}")
@@ -225,6 +230,12 @@ class AmbientRemediationAgent:
         plan = state["proposed_plan"]
 
         validation = self.guardrails.validate_plan(plan, k8s_client=self.k8s)
+        if plan.target_service != state["target_service"] or plan.target_namespace != "hipster":
+            validation.passed = False
+            validation.violations.append("Plan target differs from observed workload")
+        if self.k8s.is_connected and plan.selected_action in (ActionType.CORDON_AND_RELOCATE, ActionType.APPLY_TRAFFIC_SHAPING, ActionType.NO_ACTION):
+            validation.passed = False
+            validation.violations.append(f"UNSUPPORTED live action: {plan.selected_action.value}")
         if validation.passed:
             hist.append("GUARDRAILS: Passed all 5 checks (Namespace, Bounds, Cooldown, Dry-Run)")
         else:
@@ -279,7 +290,7 @@ class AmbientRemediationAgent:
         return {
             "execution_result": result,
             "step_history": hist,
-            "current_state": "EXECUTED",
+            "current_state": "EXECUTED" if result.status == "SUCCESS" else "FAILED",
         }
 
     def _route_after_execution(self, state: AgentState) -> str:
@@ -288,49 +299,86 @@ class AmbientRemediationAgent:
             return "verify"
         return "end"
 
+    def observe_recovery(self, fault, telemetry, service, namespace):
+        samples = []
+        recovered = False
+        metrics = {"CPU_EXHAUSTION": ("cpu_usage_pct", "CpuUsageRate(%)", 80),
+                   "MEMORY_EXHAUSTION": ("memory_usage_pct", "MemoryUsageRate(%)", 85),
+                   "SERVICE_DISRUPTION_LOG": ("log_error_count", "log_error_count", 1)}
+        spec = metrics.get(fault)
+        before = telemetry.get(spec[1]) if spec else None
+        deadline = time.monotonic() + 60
+        consecutive = 0
+        started = time.time()
+        last_sample = started
+        while before is not None and time.monotonic() < deadline:
+            time.sleep(min(10, max(0, deadline - time.monotonic())))
+            value = None
+            ready = False
+            sample_time = None
+            error = None
+            try:
+                dep = self.k8s.apps_v1.read_namespaced_deployment(service,
+                    namespace, _request_timeout=3)
+                desired = dep.spec.replicas
+                ready = (desired > 0 and dep.status.observed_generation == dep.metadata.generation
+                         and dep.status.updated_replicas == desired and dep.status.available_replicas == desired
+                         and dep.status.replicas == desired)
+                if spec[0] == "log_error_count":
+                    from phase1_prediction.live_features import log_features
+                    lines = self.k8s.get_pod_logs(service, namespace, tail_lines=1000, since_seconds=60)
+                    if lines:
+                        sample_time = time.time()
+                        value = log_features(lines)["log_error_count"]
+                else:
+                    readings = self.prometheus.get_service_metrics(service)
+                    sample_time = readings.get("cpu_sample_time" if fault == "CPU_EXHAUSTION" else "memory_sample_time")
+                    value = readings.get(spec[0])
+            except Exception as exc:
+                error = str(exc)
+            samples.append({"timestamp": time.time(), "value": value, "rollout_ready": ready,
+                            "source_timestamp": sample_time, "error": error})
+            if sample_time is not None and sample_time <= last_sample and ready:
+                continue
+            if sample_time is not None:
+                last_sample = max(last_sample, sample_time)
+            consecutive = consecutive + 1 if ready and sample_time is not None and value is not None and value < before and value < spec[2] else 0
+            if consecutive >= 2:
+                recovered = True
+                break
+        return recovered, samples
+
     def _node_verify(self, state: AgentState) -> Dict[str, Any]:
         """Closed-loop post-action verification and Mean Time To Remediate (MTTR) calculation."""
         hist = list(state["step_history"])
         exec_res = state["execution_result"]
         plan = state["proposed_plan"]
 
-        recovery_time_sec = 24.0 if plan.selected_action == ActionType.SCALE_DEPLOYMENT else 38.0
-
-        # In live K8s mode, check real deployment / pod status
-        status_note = "Normal (Metrics returning to healthy baseline calibration)"
-        if hasattr(self.k8s, "is_connected") and self.k8s.is_connected:
-            try:
-                live_state = self.k8s.get_live_service_state(namespace=plan.target_namespace)
-                svc_live = live_state.get(plan.target_service, {})
-                reps = svc_live.get("replicas", 1)
-                ready = svc_live.get("ready_replicas", 0)
-                status_note = f"Live K8s verified: {ready}/{reps} pods ready in '{plan.target_namespace}'"
-            except Exception as e:
-                status_note = f"Live K8s check: {e}"
-
-        mttr_summary = {
-            "action_executed": plan.selected_action.value,
-            "target_service": plan.target_service,
-            "mttr_seconds": recovery_time_sec,
-            "status": "RECOVERED",
-            "post_remediation_stability": status_note,
-        }
-        hist.append(f"VERIFY: Pod recovery confirmed. MTTR: {recovery_time_sec}s. {status_note}")
+        live = self.k8s.is_connected
+        recovered, samples = (self.observe_recovery(state["predicted_fault"], state["telemetry"],
+            plan.target_service, plan.target_namespace) if live else (True, []))
+        mttr_summary = {"action_executed": plan.selected_action.value, "target_service": plan.target_service,
+                        "status": ("RECOVERED" if live else "SIMULATED") if recovered else "UNVERIFIED",
+                        "mttr_seconds": round(time.time() - exec_res.executed_at, 2) if live and recovered else None,
+                        "source": "live" if live else "replay", "samples": samples}
+        hist.append(f"VERIFY: {mttr_summary['status']}")
+        if not recovered:
+            return {"verification_result": mttr_summary, "step_history": hist, "current_state": "UNVERIFIED"}
 
         # Update service node state to VERIFIED_REPAIRED (Kintsugi Gold Seam)
         dt_state = getattr(self.k8s, "_digital_twin_state", None)
         if dt_state and "services" in dt_state:
             svc_dict = dt_state["services"].setdefault(plan.target_service, {})
-            svc_dict["is_verified_repaired"] = True
+            svc_dict["is_verified_repaired"] = live
             svc_dict["is_incident"] = False
             svc_dict["is_predicted_failure"] = False
             svc_dict["is_remediating"] = False
-            svc_dict["status"] = "VerifiedRepaired"
+            svc_dict["status"] = "VerifiedRepaired" if live else "Simulated"
 
         return {
             "verification_result": mttr_summary,
             "step_history": hist,
-            "current_state": "VERIFIED",
+            "current_state": "VERIFIED" if live else "SIMULATED",
         }
 
     # ──────────────────────────────────────────────────────────────────

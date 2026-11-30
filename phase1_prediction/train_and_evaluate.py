@@ -23,7 +23,6 @@ from typing import Dict, List, Tuple, Any
 
 import numpy as np
 import pandas as pd
-import joblib
 
 import matplotlib
 matplotlib.use("Agg")
@@ -71,7 +70,7 @@ CLASS_TO_ID = {name: idx for idx, name in enumerate(CLASS_NAMES)}
 NON_FEATURE_COLS = {
     "Time", "TimeStamp", "PodName", "service", "date_str", "source_folder",
     "epoch_sec", "minute_bucket", "raw_fault_type", "fault_class", "target_id",
-    "episode_id", "seconds_from_onset", "time_to_exhaustion_min", "is_synthetic",
+    "episode_id", "seconds_from_onset", "time_to_exhaustion_min", "is_synthetic", "synthetic_capacity_pct",
     "prediction_regime",
 }
 
@@ -215,46 +214,34 @@ def compute_ablation_metrics(y_true: np.ndarray, y_pred: np.ndarray, model_name:
     }
 
 
-def evaluate_regime_a_latency(test_df: pd.DataFrame, y_pred: np.ndarray) -> Dict[str, Any]:
-    """
-    Regime A: Empirical Nezha Injections.
-    Computes Detection Latency Δt from inject_ts (seconds_from_onset) and Top-1 Localization.
-    """
-    emp_mask = (test_df["prediction_regime"] == "REGIME_A_ONSET_DETECTION") & (test_df["target_id"] != 0)
-    if not emp_mask.any():
-        return {"mean_latency_sec": 0.0, "detected_episodes": 0, "total_episodes": 0, "localization_top1": 0.0}
-
-    sub = test_df[emp_mask].copy()
-    sub["pred"] = y_pred[emp_mask]
-    sub["is_detected"] = (sub["pred"] != 0)
-
-    latencies = []
-    top1_correct = 0
-    total_episodes = 0
-
-    for ep_id, group in sub.groupby("episode_id"):
-        total_episodes += 1
-        detected_rows = group[group["is_detected"]].sort_values("seconds_from_onset")
-        if not detected_rows.empty:
-            first_row = detected_rows.iloc[0]
-            latencies.append(first_row["seconds_from_onset"])
-            if first_row["pred"] == first_row["target_id"]:
-                top1_correct += 1
-        else:
-            latencies.append(185.0)  # Maximum window penalty
-
-    mean_lat = float(np.mean(latencies)) if latencies else 0.0
-    loc_acc = float(top1_correct / total_episodes) if total_episodes > 0 else 0.0
-    return {
-        "mean_latency_sec": round(mean_lat, 1),
-        "detected_episodes": len([l for l in latencies if l < 185.0]),
-        "total_episodes": total_episodes,
-        "localization_top1": round(loc_acc * 100, 1),
-        "latencies_list": [float(x) for x in latencies],
-    }
+def evaluate_regime_a_latency(frame, probabilities, threshold=0.75):
+    """Rank services at the first cluster alert within each empirical episode."""
+    scores = frame.assign(score=probabilities[:, 1:].max(axis=1))
+    faults = scores[scores.prediction_regime == "REGIME_A_ONSET_DETECTION"]
+    latencies, ranks = [], []
+    for _, episode in faults.groupby("episode_id"):
+        first = episode.sort_values("epoch_sec").iloc[0]
+        start = first.epoch_sec - first.seconds_from_onset
+        window = scores[(scores.source_folder == first.source_folder) &
+                        scores.epoch_sec.between(start, episode.epoch_sec.max())]
+        for timestamp, tick in window.groupby("minute_bucket", sort=True):
+            ranked = tick.groupby("service").score.max().sort_values(ascending=False)
+            alerts = ranked[ranked >= threshold]
+            if alerts.empty:
+                continue
+            if first.service in alerts.index:
+                ranks.append(alerts.index.get_loc(first.service) + 1)
+                latencies.append(max(0, int(tick.epoch_sec.min() - start)))
+            break
+    count = faults.episode_id.nunique()
+    return {"mean_latency_sec": round(float(np.mean(latencies)), 1) if latencies else None,
+            "detected_episodes": len(latencies), "total_episodes": count,
+            "localization_top1": round(100 * sum(r == 1 for r in ranks) / max(1, count), 1),
+            "localization_top3": round(100 * sum(r <= 3 for r in ranks) / max(1, count), 1),
+            "latencies_list": latencies}
 
 
-def evaluate_regime_b_leadtime(test_df: pd.DataFrame, tte_regressor, feature_cols: List[str]) -> Dict[str, Any]:
+def evaluate_regime_b_leadtime(test_df: pd.DataFrame, tte_regressor, feature_cols: List[str], probabilities) -> Dict[str, Any]:
     """
     Regime B: Synthetic Gradual Resource Exhaustion.
     Evaluates Time-to-Exhaustion (TTE) forecasting lead-time.
@@ -272,13 +259,19 @@ def evaluate_regime_b_leadtime(test_df: pd.DataFrame, tte_regressor, feature_col
     r2 = r2_score(y_true_tte, y_pred_tte)
 
     # Lead time prior to crash (early warnings where tte >= 3)
-    early_mask = y_true_tte >= 3.0
-    mean_lead = float(np.mean(y_pred_tte[early_mask])) if early_mask.any() else float(np.mean(y_pred_tte))
+    gradual = syn_df.assign(alert=(probabilities[syn_mask].argmax(axis=1) == syn_df.target_id) &
+                                      (probabilities[syn_mask].max(axis=1) >= 0.75))
+    leads = []
+    for _, episode in gradual.groupby("episode_id"):
+        alerts = episode[episode.alert].sort_values("epoch_sec")
+        if not alerts.empty:
+            leads.append((episode.epoch_sec.max() - alerts.iloc[0].epoch_sec) / 60)
+    mean_lead = np.mean(leads) if leads else 0.0
 
     return {
         "mae_min": round(float(mae), 2),
         "r2_score": round(float(r2), 3),
-        "mean_lead_time_min": round(float(mean_lead), 1),
+        "mean_lead_time_min": round(float(mean_lead), 1), "warned_episodes": len(leads), "total_episodes": gradual.episode_id.nunique(),
         "predictions": [float(x) for x in y_pred_tte[:20]],
         "ground_truth": [float(x) for x in y_true_tte[:20]],
     }
@@ -289,13 +282,13 @@ def evaluate_alert_quality_fa_per_hour(test_df: pd.DataFrame, y_pred_prob: np.nd
     Evaluates False Alarms per Hour (FA/hr) on healthy NORMAL intervals.
     Alert Fatigue prevention: tune threshold so FA/hr < 0.25.
     """
-    normal_mask = (test_df["target_id"] == 0).to_numpy()
-    normal_count = int(np.sum(normal_mask))
-    if normal_count == 0:
-        return {"fa_per_hour": 0.0, "normal_hours": 0.0, "false_alarms": 0}
-
-    # Number of minutes / 60
-    normal_hours = normal_count / (10 * 60)  # 10 microservices, each emitting 1 sample/min
+    # A fault-free cluster minute includes all observed services from one trace.
+    tick = test_df.groupby(["source_folder", "minute_bucket"])
+    normal_mask = ((tick.target_id.transform("max") == 0) &
+                   (tick.service.transform("nunique") == test_df.service.nunique())).to_numpy()
+    normal_hours = test_df.loc[normal_mask, ["source_folder", "minute_bucket"]].drop_duplicates().shape[0] / 60
+    if normal_hours == 0:
+        return {"threshold": threshold, "fa_per_hour": None, "normal_hours": 0.0, "false_alarms": 0}
 
     # Alarm is triggered if any anomaly class probability exceeds threshold
     anom_probs = y_pred_prob[:, 1:]  # Exclude NORMAL class prob
@@ -383,7 +376,7 @@ def generate_diagnostic_plots(
         sns.histplot(lead_times, bins=12, kde=True, color="#2a9d8f")
         plt.axvline(np.mean(lead_times), color="#e76f51", linestyle="--", linewidth=2, label=f"Mean Detection: {np.mean(lead_times):.1f}s")
         plt.title("Regime A: Empirical Fault Detection Latency Distribution (Δt)", fontsize=12, fontweight="bold", pad=12)
-        plt.xlabel("Seconds from Fault Injection (t0 - 15s to t0 + 185s)", fontsize=11)
+        plt.xlabel("Seconds from Fault Injection (t0 to t0 + 185s)", fontsize=11)
         plt.ylabel("Episode Count", fontsize=11)
         plt.legend(frameon=True)
     else:
@@ -515,8 +508,8 @@ def main():
     # Deep Honest Regime Evaluations
     # ──────────────────────────────────────────────────────────────────────────
     print("\n🔍 Evaluating Regimes A & B and Alert Quality...")
-    regime_a_stats = evaluate_regime_a_latency(test_df, m3_preds)
-    regime_b_stats = evaluate_regime_b_leadtime(test_df, tte_regressor, multimodal_feats)
+    regime_a_stats = evaluate_regime_a_latency(test_df, m3_probas)
+    regime_b_stats = evaluate_regime_b_leadtime(test_df, tte_regressor, multimodal_feats, m3_probas)
     alert_stats_050 = evaluate_alert_quality_fa_per_hour(test_df, m3_probas, threshold=0.50)
     alert_stats_075 = evaluate_alert_quality_fa_per_hour(test_df, m3_probas, threshold=0.75)
     alert_stats_085 = evaluate_alert_quality_fa_per_hour(test_df, m3_probas, threshold=0.85)
@@ -552,11 +545,6 @@ def main():
         multimodal_features=multimodal_feats,
         lead_times=regime_a_stats.get("latencies_list", [])
     )
-
-    # 1. Export joblib models
-    joblib.dump(m3_xgb, SAVED_MODELS_DIR / "multimodal_xgb.joblib")
-    joblib.dump(tte_regressor, SAVED_MODELS_DIR / "tte_regressor.joblib")
-    print("   💾 Exported joblib models -> multimodal_xgb.joblib, tte_regressor.joblib")
 
     # 2. Export XGBoost native json format for cross-platform portability
     m3_xgb.save_model(str(SAVED_MODELS_DIR / "multimodal_xgboost.json"))
@@ -600,6 +588,17 @@ def main():
             "threshold_085": alert_stats_085,
         }
     }
+    from sklearn.metrics import classification_report
+    model_metadata["split_results"] = {}
+    for name, frame in [("test", test_df), ("holdout", holdout_df)]:
+        probs = m3_xgb.predict_proba(frame[multimodal_feats].fillna(0).to_numpy())
+        model_metadata["split_results"][name] = {
+            "classification": classification_report(frame.target_id, probs.argmax(axis=1),
+                labels=list(range(len(CLASS_NAMES))), target_names=CLASS_NAMES, output_dict=True, zero_division=0),
+            "onset": evaluate_regime_a_latency(frame, probs),
+            "exhaustion": evaluate_regime_b_leadtime(frame, tte_regressor, multimodal_feats, probs),
+            "alert_quality": evaluate_alert_quality_fa_per_hour(frame, probs),
+        }
     with open(SAVED_MODELS_DIR / "model_metadata.json", "w", encoding="utf-8") as f:
         json.dump(model_metadata, f, indent=2)
     print("   💾 Exported metadata -> feature_columns.json, model_metadata.json")

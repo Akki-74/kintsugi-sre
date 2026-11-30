@@ -6,6 +6,7 @@ container CPU, Memory, Network, and Pod status metrics for the
 10 OnlineBoutique microservices in the hipster namespace.
 """
 
+import math
 import os
 import json
 import time
@@ -18,6 +19,10 @@ logger = logging.getLogger("Kintsugi.PrometheusCollector")
 
 # Per-service PromQL queries (aggregated across pods of same deployment)
 SERVICE_QUERIES = {
+    "cpu_sample_time": 'min(timestamp(container_cpu_usage_seconds_total{{namespace="hipster",container="server",pod=~"{service}-.*"}}))',
+    "memory_sample_time": 'min(timestamp(container_memory_working_set_bytes{{namespace="hipster",container="server",pod=~"{service}-.*"}}))',
+    "cpu_millicores": '1000 * avg(rate(container_cpu_usage_seconds_total{{namespace="hipster",container="server",pod=~"{service}-.*"}}[1m]))',
+    "memory_mib": 'avg(container_memory_working_set_bytes{{namespace="hipster",container="server",pod=~"{service}-.*"}}) / 1048576',
     "cpu_usage_pct": (
         '100 * sum by (container) ('
         '  rate(container_cpu_usage_seconds_total{{namespace="hipster", container="server", pod=~"{service}.*"}}[1m])'
@@ -105,10 +110,11 @@ class PrometheusCollector:
                 # Take the first result's value
                 try:
                     val = float(results[0]["value"][1])
-                    metrics[metric_name] = round(val, 2)
+                    if math.isfinite(val):
+                        metrics[metric_name] = round(val, 2)
                 except (IndexError, KeyError, ValueError, TypeError):
-                    metrics[metric_name] = 0.0
+                    continue
             else:
-                metrics[metric_name] = 0.0
+                continue
         self._metrics_cache[service] = (now, metrics)
         return metrics

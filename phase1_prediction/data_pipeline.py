@@ -70,7 +70,7 @@ def parse_nezha_time_to_epoch(time_series: pd.Series) -> pd.Series:
     """
     clean_str = time_series.astype(str).str.slice(0, 19)
     dt = pd.to_datetime(clean_str, format="%Y-%m-%d %H:%M:%S", utc=True, errors="coerce")
-    return (dt.astype("int64") // 10**9).astype(int)
+    return ((dt - pd.Timestamp("1970-01-01", tz="UTC")) // pd.Timedelta(seconds=1)).astype("int64")
 
 
 def load_day_metrics(folder_type: str, date_str: str) -> pd.DataFrame:
@@ -98,6 +98,10 @@ def load_day_metrics(folder_type: str, date_str: str) -> pd.DataFrame:
 # ──────────────────────────────────────────────────────────────────────────────
 # HIGH-SPEED MULTI-MODAL LOG PARSING (Drain3 / Keyword Extraction)
 # ──────────────────────────────────────────────────────────────────────────────
+ERROR_PATTERN = re.compile(r'"severity":"(error|warning|fatal)"|exception|failed|error|timeout|unhealthy', re.IGNORECASE)
+HTTP_PATTERN = re.compile(r'"http\.resp\.status":[45]')
+DURATION_PATTERN = re.compile(r'"http\.resp\.took_ms":(\d+)')
+
 def _parse_single_log_worker(args):
     fpath, service_phrases = args
     try:
@@ -106,10 +110,6 @@ def _parse_single_log_worker(args):
         return []
     if df.empty:
         return []
-
-    err_pat = re.compile(r'"severity":"(error|warning|fatal)"|exception|failed|error|timeout|unhealthy', re.IGNORECASE)
-    http_pat = re.compile(r'"http\.resp\.status":[45]')
-    took_pat = re.compile(r'"http\.resp\.took_ms":(\d+)')
 
     rc_pats = {}
     for svc, phrases in service_phrases.items():
@@ -128,13 +128,13 @@ def _parse_single_log_worker(args):
         key = (svc, mb)
         st = acc[key]
         st["count"] += 1
-        if err_pat.search(log):
+        if ERROR_PATTERN.search(log):
             st["errors"] += 1
-        if http_pat.search(log):
+        if HTTP_PATTERN.search(log):
             st["http_errs"] += 1
         if svc in rc_pats and rc_pats[svc].search(log):
             st["rc_hits"] += 1
-        m = took_pat.search(log)
+        m = DURATION_PATTERN.search(log)
         if m:
             val = float(m.group(1))
             st["took_ms_sum"] += val
@@ -157,13 +157,7 @@ def _parse_single_log_worker(args):
     return rows
 
 
-def parse_logs_for_date_parallel(folder_type: str, date_str: str, rc_keywords: dict) -> pd.DataFrame:
-    """High-performance parallel log parser extracting multi-modal log signals."""
-    log_dir = NEZHA_PATH / folder_type / date_str / "log"
-    log_files = sorted(glob.glob(str(log_dir / "*_log.csv")))
-    if not log_files:
-        return pd.DataFrame()
-
+def extract_log_phrases(rc_keywords):
     service_phrases = {}
     for svc, mapping in rc_keywords.items():
         phrases = []
@@ -171,6 +165,17 @@ def parse_logs_for_date_parallel(folder_type: str, date_str: str, rc_keywords: d
             if k in ["return", "exception"] and isinstance(v, str):
                 phrases.extend([p.strip() for p in v.split("_") if p.strip()])
         service_phrases[svc] = phrases
+    return service_phrases
+
+
+def parse_logs_for_date_parallel(folder_type: str, date_str: str, rc_keywords: dict) -> pd.DataFrame:
+    """High-performance parallel log parser extracting multi-modal log signals."""
+    log_dir = NEZHA_PATH / folder_type / date_str / "log"
+    log_files = sorted(glob.glob(str(log_dir / "*_log.csv")))
+    if not log_files:
+        return pd.DataFrame()
+
+    service_phrases = extract_log_phrases(rc_keywords)
 
     print(f"   -> Parallel parsing {len(log_files)} log files in {folder_type}/{date_str}/log/ ...")
     args_list = [(f, service_phrases) for f in log_files]
@@ -215,7 +220,7 @@ def load_fault_list(date_str: str) -> list:
                 "date_str": date_str,
                 "inject_time": item["inject_time"],
                 "inject_ts": inject_ts,
-                "start_ts": inject_ts - 15,
+                "start_ts": inject_ts,
                 "end_ts": inject_ts + 185,
                 "inject_pod": item["inject_pod"],
                 "service": extract_service_name(item["inject_pod"]),
@@ -333,10 +338,14 @@ def generate_gradual_exhaustion_episodes(construct_df: pd.DataFrame, date_str: s
         ramp_curve = np.linspace(0.15, 1.0, steps) + rng.normal(0, 0.02, steps)
         ramp_curve = np.clip(ramp_curve, 0.1, 1.0)
 
+        # Synthetic capacity ground truth is excluded from the classifier inputs.
+        initial = (float(aug_df.loc[ramp_idx[0], "MemoryUsageRate(%)"])
+                   if fault_mode == "memory_exhaustion" else 55.0)
+        capacity = np.minimum(99.5, initial + ramp_curve * (98.0 - initial))
+        capacity[-1] = 98.0
+        aug_df.loc[ramp_idx, "synthetic_capacity_pct"] = capacity
         if fault_mode == "memory_exhaustion":
-            aug_df.loc[ramp_idx, "MemoryUsageRate(%)"] = np.clip(
-                aug_df.loc[ramp_idx, "MemoryUsageRate(%)"] + ramp_curve * 42.0, 0, 99.5
-            )
+            aug_df.loc[ramp_idx, "MemoryUsageRate(%)"] = capacity
             aug_df.loc[ramp_idx, "MemoryUsage(Mi)"] = aug_df.loc[ramp_idx, "MemoryUsage(Mi)"] * (1.0 + ramp_curve * 0.85)
             aug_df.loc[ramp_idx, "PodServerLatencyP95(s)"] += (ramp_curve ** 2) * 0.18
             aug_df.loc[ramp_idx[-6:], "log_error_count"] += rng.integers(1, 5, size=6)
@@ -349,8 +358,10 @@ def generate_gradual_exhaustion_episodes(construct_df: pd.DataFrame, date_str: s
             )
             aug_df.loc[ramp_idx[-6:], "log_error_count"] += rng.integers(2, 6, size=6)
 
-        active_idx = ramp_idx[4:]
-        tte_minutes = np.arange(len(active_idx) - 1, -1, -1, dtype=float)
+        breach_idx = int(np.flatnonzero(capacity >= 95.0)[0])
+        active_idx = ramp_idx[max(0, breach_idx - 7):breach_idx + 1]
+        breach_time = aug_df.loc[ramp_idx[breach_idx], "epoch_sec"]
+        tte_minutes = (breach_time - aug_df.loc[active_idx, "epoch_sec"]) / 60
         unified_cls = FAULT_TYPE_MAP[fault_mode]
 
         aug_df.loc[active_idx, "raw_fault_type"] = fault_mode
@@ -396,8 +407,8 @@ def engineer_temporal_and_multimodal_features(df: pd.DataFrame, baseline_stats: 
     grp = df.groupby(["source_folder", "date_str", "service"], group_keys=False)
 
     for col in key_temporal_cols:
-        lag1 = grp[col].shift(1).bfill().to_numpy()
-        lag2 = grp[col].shift(2).bfill().to_numpy()
+        lag1 = grp[col].shift(1).fillna(df[col]).to_numpy()
+        lag2 = grp[col].shift(2).fillna(grp[col].transform("first")).to_numpy()
         col_arr = df[col].to_numpy()
         new_cols[f"delta1_{col}"] = col_arr - lag1
         new_cols[f"slope2_{col}"] = (col_arr - lag2) / 2.0
@@ -428,14 +439,15 @@ def build_pipeline():
     rc_path = NEZHA_PATH / "construct_data" / "root_cause_hipster.json"
     with open(rc_path, "r", encoding="utf-8") as f:
         rc_keywords = json.load(f)
+    (MODELS_DIR / "log_phrases.json").write_text(json.dumps(extract_log_phrases(rc_keywords), indent=2), encoding="utf8")
 
     # 1. Load Fault-Free Construct Data & Calibrate Healthy Baselines
     print("\n[1/5] Loading Fault-Free Baseline (construct_data) & Computing Z-Score Calibration...")
     c_day1 = load_day_metrics("construct_data", "2022-08-22")
     c_day2 = load_day_metrics("construct_data", "2022-08-23")
-    construct_all = pd.concat([c_day1, c_day2], ignore_index=True)
 
-    baseline_stats = compute_baseline_stats(construct_all)
+
+    baseline_stats = compute_baseline_stats(c_day1)
     stats_file = MODELS_DIR / "baseline_stats.json"
     with open(stats_file, "w", encoding="utf-8") as f:
         json.dump(baseline_stats, f, indent=2)
@@ -502,6 +514,10 @@ def build_pipeline():
     test_path = DATASET_DIR / "k8s_multimodal_test.csv"
     replay_path = DATASET_DIR / "k8s_multimodal_replay_holdout.csv"
 
+    for split in (train_df, test_df, replay_df):
+        if set(split.target_id) != set(CLASS_TO_ID.values()):
+            raise ValueError("All six classes must be present in each partition. Check telemetry timestamps.")
+
     train_df.to_csv(train_path, index=False, float_format="%.3f")
     test_df.to_csv(test_path, index=False, float_format="%.3f")
     replay_df.to_csv(replay_path, index=False, float_format="%.3f")
@@ -518,7 +534,7 @@ def build_pipeline():
         class_counts = d["fault_class"].value_counts().to_dict()
         print(f"   Class Distribution: {class_counts}")
 
-    print("\n✅ MILESTONE 1 COMPLETE! All datasets are leak-free and under 15 MB.")
+    print("\n✅ MILESTONE 1 COMPLETE! Chronological partitions written.")
 
 
 if __name__ == "__main__":

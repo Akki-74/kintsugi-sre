@@ -63,6 +63,7 @@ export default function App() {
   const [chaosLoading, setChaosLoading] = useState(false);
 
   // Interactive Modals & UX States
+  const [benchmark, setBenchmark] = useState(null);
   const [showBenchmarkModal, setShowBenchmarkModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showClusterGate, setShowClusterGate] = useState(false);
@@ -92,7 +93,7 @@ export default function App() {
           ...st,
           agent_mode: st.autonomous_mode === false ? 'HUMAN_IN_THE_LOOP' : 'AUTONOMOUS'
         }));
-        if (!st.is_k8s_connected) {
+        if (st.live_mode && !st.is_k8s_connected) {
           setShowClusterGate(true);
         } else {
           setShowClusterGate(false);
@@ -201,7 +202,7 @@ export default function App() {
           }
 
           // Update predictions
-          if (payload.prediction) setLatestPrediction(payload.prediction);
+          if (payload.prediction && payload.service === selectedServiceRef.current && Object.keys(payload.metrics || {}).length) setLatestPrediction(payload.prediction);
 
           // Update agent state & execution events
           if (payload.agent_event || payload.agent) {
@@ -214,7 +215,7 @@ export default function App() {
               status: payload.pending_hitl ? 'AWAITING_APPROVAL' : (ag.state || prev.status),
               awaiting_approval: Boolean(payload.pending_hitl),
               remediation_plan: payload.pending_plan || ag.remediation_plan || prev.remediation_plan,
-              pending_plan: payload.pending_plan || prev.pending_plan
+              pending_id: payload.pending_id, pending_plan: payload.pending_plan || prev.pending_plan
             }));
             if (ag.history && Array.isArray(ag.history) && ag.history.length > 0) {
               setAgentLogs((prev) => {
@@ -235,7 +236,7 @@ export default function App() {
               stage: 'GUARDRAILS',
               current_node: 'GUARDRAILS',
               remediation_plan: payload.pending_plan,
-              pending_plan: payload.pending_plan
+              pending_id: payload.pending_id, pending_plan: payload.pending_plan
             }));
           } else {
             // No active incident or pending plan: clear awaiting_approval if previously set
@@ -275,29 +276,15 @@ export default function App() {
 
           // Extract selected service metrics for time-series charts using stable ref
           const currentSel = selectedServiceRef.current;
-          const svcMap = payload.services || payload.cluster_state || {};
-          const activeNode =
-            svcMap[currentSel] ||
-            (payload.service === currentSel ? payload.metrics : null) ||
-            payload.metrics;
-
-          if (activeNode) {
-            const nowLabel = new Date().toLocaleTimeString([], {
-              minute: '2-digit',
-              second: '2-digit'
-            });
-            setTelemetryHistory((prev) => [
-              ...prev.slice(-29),
-              {
-                time: nowLabel,
-                cpu: Number(activeNode.cpu ?? activeNode['CpuUsageRate(%)'] ?? 14.0),
-                memory: Number(activeNode.memory ?? activeNode['MemoryUsageRate(%)'] ?? 30.0),
-                latency: Number(
-                  activeNode.latency ??
-                  (activeNode['PodServerLatencyP95(s)'] ? activeNode['PodServerLatencyP95(s)'] * 1000 : 20.0)
-                )
-              }
-            ]);
+          if (payload.service === currentSel && Object.keys(payload.metrics || {}).length) {
+            const m = payload.metrics;
+            setTelemetryHistory(prev => [...prev.slice(-29), {
+              service: currentSel,
+              time: new Date(payload.timestamp * 1000).toLocaleTimeString(),
+              cpu: m['CpuUsageRate(%)'], memory: m['MemoryUsageRate(%)'],
+              latency: m['PodServerLatencyP95(s)'] == null ? null : m['PodServerLatencyP95(s)'] * 1000,
+              metrics: m
+            }]);
           }
         } catch (e) {
           console.error('WS parse error:', e);
@@ -338,6 +325,21 @@ export default function App() {
     return { sloHealth, activeIncidents, repairedCount };
   }, [topology]);
 
+  const operatorToken = useRef('');
+  const mutate = async (path, options) => {
+    if (status.live_mode && !operatorToken.current) {
+      operatorToken.current = window.prompt('Enter the live operator token') || '';
+    }
+    const headers = { ...options.headers };
+    if (status.live_mode) headers.Authorization = `Bearer ${operatorToken.current}`;
+    const result = await fetch(path, { ...options, headers });
+    if (!result.ok) {
+      if (result.status === 403) operatorToken.current = '';
+      const error = await result.json();
+      setAgentLogs(prev => [String(error.detail || result.statusText), ...prev]);
+    }
+    return result;
+  };
   // Action Handlers
   const handleInjectChaos = async (scenarioId, targetService = 'checkoutservice') => {
     setChaosLoading(true);
@@ -349,7 +351,7 @@ export default function App() {
     ]);
 
     try {
-      const res = await fetch('/api/chaos/inject', {
+      const res = await mutate('/api/chaos/inject', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -361,9 +363,11 @@ export default function App() {
 
       if (res.ok) {
         const data = await res.json();
+        setSelectedService(data.service);
+        setLatestPrediction(data.prediction);
         if (data.agent_state === 'AWAITING_APPROVAL') {
           setAgentLogs((prev) => [
-            `[HITL PAUSE] LangGraph proposed ${data.proposed_plan?.selected_action || 'mutation'} on ${targetService}. Operator approval required!`,
+            `[HITL PAUSE] LangGraph proposed ${data.proposed_plan?.selected_action || 'mutation'} on ${data.proposed_plan?.target_service || data.service}. Operator approval required!`,
             ...prev
           ]);
           setAgentState((prev) => ({
@@ -373,12 +377,11 @@ export default function App() {
             stage: 'GUARDRAILS',
             current_node: 'GUARDRAILS',
             remediation_plan: data.proposed_plan,
-            pending_plan: data.proposed_plan
+            pending_id: data.pending_id, pending_plan: data.proposed_plan
           }));
         } else {
-          playCyberChime('gold', soundEnabledRef.current);
           setAgentLogs((prev) => [
-            `[✦ KINTSUGI REPAIRED] Closed-loop healing finished for ${targetService}. Gold Seam sealed!`,
+            `Replay on ${data.service}: ${data.prediction?.fault_class} (${data.agent_state})`,
             ...prev
           ]);
         }
@@ -397,7 +400,7 @@ export default function App() {
     const nextAuto = !isCurrentlyAuto;
 
     try {
-      const res = await fetch('/api/agent/mode', {
+      const res = await mutate('/api/agent/mode', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ autonomous: nextAuto, mode: nextMode })
@@ -420,20 +423,20 @@ export default function App() {
 
   const handleApprove = async () => {
     try {
-      const res = await fetch('/api/agent/approve', {
+      const res = await mutate('/api/agent/approve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true })
+        body: JSON.stringify({ approved: true, plan_id: agentState.pending_id })
       });
       if (res.ok) {
-        playCyberChime('gold', soundEnabledRef.current);
+        const outcome = await res.json();
         setAgentLogs((prev) => [
-          `[OPERATOR APPROVED] Authorized cluster mutation. ✦ Gold Seam sealed on target pod!`,
+          `[OPERATOR] ${outcome.verification?.status || outcome.status}`,
           ...prev
         ]);
         setAgentState((prev) => ({
           ...prev,
-          status: 'VERIFIED',
+          status: outcome.verification?.status || outcome.status,
           stage: 'VERIFY',
           current_node: 'VERIFY',
           awaiting_approval: false
@@ -447,19 +450,20 @@ export default function App() {
 
   const handleReject = async () => {
     try {
-      const res = await fetch('/api/agent/reject', {
+      const res = await mutate('/api/agent/reject', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: false })
+        body: JSON.stringify({ approved: false, plan_id: agentState.pending_id })
       });
       if (res.ok) {
+        const outcome = await res.json();
         setAgentLogs((prev) => [
-          `[OPERATOR REJECTED] Mutation aborted by operator. Pod remains in observed state.`,
+          `[OPERATOR] ${outcome.status}`,
           ...prev
         ]);
         setAgentState((prev) => ({
           ...prev,
-          status: 'REJECTED',
+          status: outcome.status,
           stage: 'MONITOR',
           current_node: 'MONITOR',
           awaiting_approval: false
@@ -471,7 +475,9 @@ export default function App() {
     }
   };
 
-  const handleOpenBenchmark = () => {
+  const handleOpenBenchmark = async () => {
+    const response = await fetch("/api/benchmark");
+    if (response.ok) setBenchmark((await response.json()).phase1_prediction);
     setShowBenchmarkModal(true);
   };
 
@@ -582,7 +588,7 @@ export default function App() {
             </div>
             <div className="min-h-[360px] lg:h-[50%] flex flex-col min-w-0">
               <TelemetryCharts
-                telemetryHistory={telemetryHistory}
+                telemetryHistory={telemetryHistory.filter(point => point.service === selectedService)}
                 selectedService={selectedService}
                 onSelectService={setSelectedService}
                 latestPrediction={latestPrediction}
@@ -674,7 +680,7 @@ export default function App() {
                   Phase 1 &amp; Phase 2 Empirical Benchmark Verification
                 </DialogTitle>
                 <DialogDescription className="text-xs text-slate-400">
-                  Zero-Leakage Day 2 Evaluation (4,340 Test Rows) • Classical SARIMA vs. Multi-Modal XGBoost
+                  Chronological test and held-out replay partitions
                 </DialogDescription>
               </div>
             </div>
@@ -688,109 +694,22 @@ export default function App() {
             </Button>
           </DialogHeader>
 
-          {/* Table 1: 4-Model Classification Ablation */}
-          <div className="mb-5">
-            <h3 className="font-mono-code text-xs font-bold uppercase tracking-wider text-amber-300 mb-2">
-              1. 4-Model Classification Ablation Study (6 Operational Classes)
-            </h3>
-            <div className="overflow-x-auto rounded-xl border border-slate-800/80 bg-slate-950/45 backdrop-blur-sm">
-              <table className="w-full text-left font-mono-code text-xs">
-                <thead className="border-b border-slate-800/80 bg-slate-900/50 text-[10px] uppercase text-slate-400">
-                  <tr>
-                    <th className="p-2.5">Model Architecture</th>
-                    <th className="p-2.5">Precision</th>
-                    <th className="p-2.5">Recall</th>
-                    <th className="p-2.5">Macro-F1</th>
-                    <th className="p-2.5">Anomaly F1</th>
-                    <th className="p-2.5">Regime A Δt</th>
-                    <th className="p-2.5">False Alarms/hr</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/60 text-slate-300">
-                  <tr>
-                    <td className="p-2.5">Baseline 0: Prometheus Static Rules</td>
-                    <td className="p-2.5">0.2700</td>
-                    <td className="p-2.5">0.3495</td>
-                    <td className="p-2.5">0.2816</td>
-                    <td className="p-2.5">0.1683</td>
-                    <td className="p-2.5">148.0s</td>
-                    <td className="p-2.5 text-rose-400">14.80 / hr</td>
-                  </tr>
-                  <tr>
-                    <td className="p-2.5">Model 1: Unsupervised IsolationForest</td>
-                    <td className="p-2.5">0.2794</td>
-                    <td className="p-2.5">0.3643</td>
-                    <td className="p-2.5">0.2782</td>
-                    <td className="p-2.5">0.1889</td>
-                    <td className="p-2.5">132.5s</td>
-                    <td className="p-2.5">9.42 / hr</td>
-                  </tr>
-                  <tr>
-                    <td className="p-2.5">Model 2: Temporal XGBoost (Metrics Only)</td>
-                    <td className="p-2.5">0.5414</td>
-                    <td className="p-2.5">0.6141</td>
-                    <td className="p-2.5">0.5706</td>
-                    <td className="p-2.5">0.5789</td>
-                    <td className="p-2.5">108.4s</td>
-                    <td className="p-2.5">3.14 / hr</td>
-                  </tr>
-                  <tr className="bg-amber-500/15 font-bold text-amber-200">
-                    <td className="p-2.5">✦ Model 3: Multi-Modal XGBoost (Metrics + Logs)</td>
-                    <td className="p-2.5">0.7088</td>
-                    <td className="p-2.5">0.7189</td>
-                    <td className="p-2.5 text-amber-300">0.7132</td>
-                    <td className="p-2.5">0.7225</td>
-                    <td className="p-2.5 text-emerald-300">87.6s</td>
-                    <td className="p-2.5 text-emerald-300">1.71 / hr</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Table 2: Classical SARIMA vs Multi-Modal XGBRegressor */}
-          <div className="mb-4">
-            <h3 className="font-mono-code text-xs font-bold uppercase tracking-wider text-cyan-300 mb-2">
-              2. Regime B Time-to-Exhaustion (TTE) Forecasting: Classical SARIMA vs. Multi-Modal XGBRegressor
-            </h3>
-            <div className="overflow-x-auto rounded-xl border border-slate-800/80 bg-slate-950/45 backdrop-blur-sm">
-              <table className="w-full text-left font-mono-code text-xs">
-                <thead className="border-b border-slate-800/80 bg-slate-900/50 text-[10px] uppercase text-slate-400">
-                  <tr>
-                    <th className="p-2.5">Forecasting Engine</th>
-                    <th className="p-2.5">Modality</th>
-                    <th className="p-2.5">TTE MAE (↓)</th>
-                    <th className="p-2.5">TTE RMSE (↓)</th>
-                    <th className="p-2.5">Lead Time</th>
-                    <th className="p-2.5">Inference Latency</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/60 text-slate-300">
-                  <tr>
-                    <td className="p-2.5">Classical SARIMA(1,1,1)×(1,0,1)₁₂</td>
-                    <td className="p-2.5">Univariate Memory/Disk Curve</td>
-                    <td className="p-2.5">6.50 min</td>
-                    <td className="p-2.5">6.89 min</td>
-                    <td className="p-2.5">10.0 min (Static)</td>
-                    <td className="p-2.5 text-rose-300">243.8 ms / tick</td>
-                  </tr>
-                  <tr className="bg-amber-500/15 font-bold text-amber-200">
-                    <td className="p-2.5">✦ Kintsugi Multi-Modal XGBRegressor</td>
-                    <td className="p-2.5">89 Multi-Modal Features + Slopes</td>
-                    <td className="p-2.5 text-emerald-300">0.71 min (-89%)</td>
-                    <td className="p-2.5 text-emerald-300">0.90 min (R²=0.846)</td>
-                    <td className="p-2.5 text-amber-300">4.7 min</td>
-                    <td className="p-2.5 text-emerald-300">0.67 ms (364× faster)</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between pt-2 text-xs text-slate-400">
-            <span className="flex items-center gap-1.5 text-emerald-300 font-mono-code">
-              <CheckCircle2 className="h-4 w-4" /> Phase 2 Mean Closed-Loop MTTR: 27.6 seconds (100% Recovery)
-            </span>
+          <table className="w-full text-left text-sm"><thead><tr>
+            <th>Partition</th><th>Macro F1</th><th>TTE MAE (min)</th><th>Top 1 / Top 3</th>
+          </tr></thead><tbody>{Object.entries(benchmark?.split_results || {}).map(([name, r]) =>
+            <tr key={name}><td>{name}</td><td>{r.classification['macro avg']['f1-score'].toFixed(3)}</td>
+            <td>{r.exhaustion.mae_min}</td><td>{r.onset.localization_top1}% / {r.onset.localization_top3}%</td></tr>)}</tbody></table>
+          <h3 className="mt-5 mb-2 font-semibold">Classification ablation</h3>
+          <table className="w-full text-left text-sm"><thead><tr>
+            <th>Model</th><th>Precision</th><th>Recall</th><th>Macro F1</th>
+          </tr></thead><tbody>{(benchmark?.ablation_results || []).map(r =>
+            <tr key={r.model}><td>{r.model}</td><td>{r.precision}</td><td>{r.recall}</td><td>{r.macro_f1}</td></tr>)}</tbody></table>
+          <h3 className="mt-5 mb-2 font-semibold">Exhaustion forecasting on the test split</h3>
+          <table className="w-full text-left text-sm"><thead><tr>
+            <th>Model</th><th>MAE (min)</th><th>RMSE (min)</th><th>Inference (ms)</th>
+          </tr></thead><tbody>{Object.values(benchmark?.sarima_vs_xgboost?.models || {}).map(r =>
+            <tr key={r.model_name}><td>{r.model_name}</td><td>{r.mae_minutes}</td><td>{r.rmse_minutes}</td><td>{r.latency_per_tick_ms}</td></tr>)}</tbody></table>
+          <div className="flex justify-between mt-4"><span>Replay recovery is simulated.</span>
             <Button
               variant="gold"
               size="sm"

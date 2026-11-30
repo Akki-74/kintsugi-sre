@@ -148,7 +148,7 @@ export default function TelemetryCharts({
   const latestPoint =
     telemetryHistory.length > 0
       ? telemetryHistory[telemetryHistory.length - 1]
-      : { cpu: 14.2, memory: 31.5, latency: 22.0 };
+      : {};
 
   const handleFireChaos = async (scenarioId, defaultTarget) => {
     setFiringId(scenarioId);
@@ -160,28 +160,12 @@ export default function TelemetryCharts({
   };
 
   // Top 4 Z-score features for Tab 3
-  const zScores = [
-    {
-      name: 'CpuUsageRate(%) Z-Score',
-      val: ((Number(latestPoint.cpu || 15) - 18) / 8).toFixed(2),
-      pct: Math.min(100, Math.max(8, Number(latestPoint.cpu || 15)))
-    },
-    {
-      name: 'MemoryUsageRate(%) Slope',
-      val: ((Number(latestPoint.memory || 30) - 28) / 9).toFixed(2),
-      pct: Math.min(100, Math.max(8, Number(latestPoint.memory || 30)))
-    },
-    {
-      name: 'PodServerLatencyP90(s)',
-      val: ((Number(latestPoint.latency || 20) - 15) / 12).toFixed(2),
-      pct: Math.min(100, Math.max(8, Number(latestPoint.latency || 20) / 3))
-    },
-    {
-      name: 'Drain3 Log Error Burst',
-      val: predClass !== 'NORMAL' ? '+4.15' : '+0.12',
-      pct: predClass !== 'NORMAL' ? 88 : 12
-    }
-  ];
+  const features = latestPoint.metrics || {};
+  const zScores = ['z_CpuUsageRate(%)', 'slope2_MemoryUsageRate(%)',
+    'PodServerLatencyP90(s)', 'log_error_count'].map(name => ({
+      name, val: features[name]?.toFixed(2) ?? '?',
+      pct: Math.min(100, Math.abs(features[name] || 0) * 10)
+    }));
 
   return (
     <div className="kintsugi-panel flex flex-col h-full rounded-2xl overflow-hidden min-w-0 max-w-full">
@@ -528,23 +512,13 @@ export default function TelemetryCharts({
           <div className="rounded-xl bg-slate-950/20 backdrop-blur-xs border border-slate-800/40 p-3 flex flex-col justify-between font-mono-code text-[10px] min-w-0">
             <div className="flex items-center justify-between border-b border-slate-800 pb-1.5 mb-2">
               <span className="text-cyan-300 font-bold flex items-center gap-1.5 truncate">
-                <TerminalSquare className="h-3.5 w-3.5 flex-shrink-0" /> Drain3 Structured Container Log Stream
+                <TerminalSquare className="h-3.5 w-3.5 flex-shrink-0" /> Log signals
               </span>
-              <span className="text-emerald-400 flex-shrink-0">stdout JSON</span>
             </div>
-            <div className="space-y-1.5 text-slate-300 overflow-y-auto max-h-[140px] break-words">
-              <div className="rounded bg-slate-900/50 backdrop-blur-sm p-1.5 border-l-2 border-emerald-400">
-                <span className="text-slate-500">[INFO]</span> svc={selectedService} http.resp.status=200 took_ms={Number(latestPoint.latency || 18).toFixed(0)}ms
-              </div>
-              {predClass !== 'NORMAL' ? (
-                <div className="rounded bg-rose-950/45 backdrop-blur-sm p-1.5 border-l-2 border-rose-500 text-rose-200">
-                  <span className="font-bold">[ERROR]</span> template_hit={predClass} z_score=+4.62σ anomaly_detected=true
-                </div>
-              ) : (
-                <div className="rounded bg-slate-900/50 backdrop-blur-sm p-1.5 border-l-2 border-cyan-400">
-                  <span className="text-cyan-400">[TEMPLATE]</span> Drain3 entropy H(t)=0.42 normal baseline window
-                </div>
-              )}
+            <div className="space-y-1.5 text-slate-300">
+              <div>Entries in window: {features.log_total_count ?? '?'}</div>
+              <div>Errors and warnings: {features.log_error_count ?? '?'}</div>
+              <div>HTTP failures: {features.log_http_err_count ?? '?'}</div>
             </div>
           </div>
         </div>

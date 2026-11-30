@@ -245,17 +245,7 @@ export default function TopBar({
             </Badge>
           </div>
 
-          <div className="hidden md:flex items-center gap-1.5">
-            <Activity className="h-3 w-3 text-cyan-400" />
-            <span className="text-slate-400">Fast-Brain Latency:</span>
-            <Badge variant="cyan">0.67 ms/tick</Badge>
-          </div>
-
-          <div className="hidden xl:flex items-center gap-1.5">
-            <Layers className="h-3 w-3 text-emerald-400" />
-            <span className="text-slate-400">Closed-Loop Mean MTTR:</span>
-            <Badge variant="emerald">27.6s</Badge>
-          </div>
+          <Badge variant="cyan">{clusterMode}</Badge>
         </div>
 
         <div className="flex items-center gap-2 font-mono-code text-[10px] text-slate-400">

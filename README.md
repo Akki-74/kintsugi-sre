@@ -1,6 +1,22 @@
 # 🏺 Kintsugi-AI
 **Autonomous Multi-Modal Kubernetes Failure Prediction & Closed-Loop LangGraph Remediation System**
 
+## Running the current implementation
+
+The default mode plays chronological held-out telemetry through the trained classifier and exhaustion regressor. The dashboard scenario selector seeks to a labelled episode and shows the model's actual decision. Replay actions modify in-memory state. A simulated recovery carries no measured MTTR.
+
+Install Python dependencies with `pip install -r requirements.txt` and run `python -m uvicorn backend.main:app`. Open `http://localhost:8000/app/`. Groq is optional. The deterministic planner works offline.
+
+For the local live lab, set `KINTSUGI_MODE=live`, `PROMETHEUS_URL` and a private `KINTSUGI_OPERATOR_TOKEN` in the server environment. Begin with two healthy minutes for each service. The browser prompts operators for the token on protected actions. In-cluster deployment reads the token from key `token` of the `kintsugi-operator` Secret in `hipster`. Create the namespace before applying RBAC. On an installation using the original manifests, remove the obsolete `kintsugi-remediation-binding` ClusterRoleBinding after applying the namespaced role. Kubernetes retains old bindings across manifest upgrades. Live mode starts with human approval enabled. CPU, memory and pod logs feed the classifier. Unavailable measurements are passed as missing values. The deployed model's live accuracy still needs measurement.
+
+Scaling, resource patching and rollout restart share server dry-run and execution payloads. The live adapter rejects traffic shaping and node relocation with the supplied namespace-only role. Recovery requires rollout readiness and two improved readings. The benchmark runner records both observed treatment and untreated control runs.
+
+See [current evaluation](docs/PHASE1_REPORT.md) and [live benchmark instructions](docs/REMEDIATION_BENCHMARK.md). The deployment only requires the existing local lab and optional free-tier services.
+
+<details>
+<summary>Historical prototype walkthrough, slides and earlier benchmark figures</summary>
+
+
 > *"Catch the cracks. Verify the fix."*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
@@ -1021,3 +1037,5 @@ kintsugi-sre/
 ## 📜 License
 
 MIT License. Engineered as an end-to-end Cloud-Native AIOps & Autonomous Kubernetes Site Reliability Engineering system.
+
+</details>

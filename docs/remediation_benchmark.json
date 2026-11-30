@@ -11,7 +11,6 @@
     "reasoning_source": "GROQ_CLOUD (qwen/qwen3.8-27b)",
     "guardrail_status": "PASSED",
     "execution_status": "SUCCESS",
-    "mttr_seconds": 22.0,
     "recovery_curve": [
       {
         "t_sec": 0,
@@ -41,7 +40,9 @@
         "t_sec": 60,
         "val": 36.14
       }
-    ]
+    ],
+    "source": "historical_simulation",
+    "simulated_seconds": 22.0
   },
   {
     "scenario_id": "scenario_02_memory_leak",
@@ -55,7 +56,6 @@
     "reasoning_source": "GROQ_CLOUD (qwen/qwen3.8-27b)",
     "guardrail_status": "PASSED",
     "execution_status": "SUCCESS",
-    "mttr_seconds": 28.0,
     "recovery_curve": [
       {
         "t_sec": 0,
@@ -85,7 +85,9 @@
         "t_sec": 60,
         "val": 32.73
       }
-    ]
+    ],
+    "source": "historical_simulation",
+    "simulated_seconds": 28.0
   },
   {
     "scenario_id": "scenario_03_app_exception",
@@ -99,7 +101,6 @@
     "reasoning_source": "GROQ_CLOUD (qwen/qwen3.8-27b)",
     "guardrail_status": "PASSED",
     "execution_status": "SUCCESS",
-    "mttr_seconds": 18.0,
     "recovery_curve": [
       {
         "t_sec": 0,
@@ -129,7 +130,9 @@
         "t_sec": 60,
         "val": 97.64
       }
-    ]
+    ],
+    "source": "historical_simulation",
+    "simulated_seconds": 18.0
   },
   {
     "scenario_id": "scenario_04_disk_pressure",
@@ -143,7 +146,6 @@
     "reasoning_source": "GROQ_CLOUD (qwen/qwen3.8-27b)",
     "guardrail_status": "PASSED",
     "execution_status": "SUCCESS",
-    "mttr_seconds": 35.0,
     "recovery_curve": [
       {
         "t_sec": 0,
@@ -173,7 +175,9 @@
         "t_sec": 60,
         "val": 9.21
       }
-    ]
+    ],
+    "source": "historical_simulation",
+    "simulated_seconds": 35.0
   },
   {
     "scenario_id": "scenario_05_network_delay",
@@ -187,7 +191,6 @@
     "reasoning_source": "GROQ_CLOUD (qwen/qwen3.8-27b)",
     "guardrail_status": "PASSED",
     "execution_status": "SUCCESS",
-    "mttr_seconds": 35.0,
     "recovery_curve": [
       {
         "t_sec": 0,
@@ -217,6 +220,8 @@
         "t_sec": 60,
         "val": 0.31
       }
-    ]
+    ],
+    "source": "historical_simulation",
+    "simulated_seconds": 35.0
   }
 ]

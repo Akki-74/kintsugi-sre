@@ -94,9 +94,9 @@ class FaultToActionMatrix:
                 target_service=service,
                 target_namespace=namespace,
                 selected_action=ActionType.SCALE_DEPLOYMENT,
-                parameters=RemediationParameters(replicas=3),
+                parameters=RemediationParameters(replicas=min(5, current_replicas + 2)),
                 confidence=confidence,
-                reasoning_summary="Rule Fallback: Scaling replicas to 3 to distribute saturated CPU load."
+                reasoning_summary="Increase replicas within the configured ceiling to distribute CPU load."
             )
 
         elif fault_class == "MEMORY_EXHAUSTION":

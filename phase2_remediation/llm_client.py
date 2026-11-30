@@ -52,7 +52,7 @@ class DualBackendLLMClient:
                  groq_model: Optional[str] = None,
                  local_url: Optional[str] = None,
                  local_model: Optional[str] = None):
-        load_dotenv(override=True)
+        load_dotenv(override=False)
         backend_env = os.environ.get("LLM_PROVIDER", "groq")
         self.preferred_backend = (preferred_backend or backend_env).lower().strip()
 

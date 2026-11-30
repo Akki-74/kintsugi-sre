@@ -10,7 +10,6 @@ Tests:
 
 import sys
 import pytest
-import pandas as pd
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -32,42 +31,16 @@ class TestPhase1ToPhase2ClosedLoop:
         Feeds real anomaly data through the Multi-Modal XGBoost inference engine,
         triggers the LangGraph Slow Brain, executes remediation, and verifies recovery.
         """
-        test_df = pd.read_csv(PROJECT_ROOT / "phase1_prediction" / "dataset" / "k8s_multimodal_test.csv")
-        # Grab a real CPU contention row
-        cpu_rows = test_df[test_df["fault_class"] == "CPU_EXHAUSTION"]
-        assert not cpu_rows.empty, "No CPU_EXHAUSTION samples in test set"
-        sample_row = cpu_rows.iloc[0]
-
-        target_service = sample_row["PodName"].split("-")[0]
-        # Reset cooldown on target service for test isolation
-        engine.agent.guardrails.reset_cooldown(target_service)
-
-        # Process through agent
-        telemetry_dict = {
-            "CpuUsageRate(%)": float(sample_row.get("CpuUsageRate(%)", 92.0)),
-            "MemoryUsageRate(%)": float(sample_row.get("MemoryUsageRate(%)", 30.0)),
-            "PodServerLatencyP95(s)": float(sample_row.get("PodServerLatencyP95(s)", 2.1)),
-            "PodSuccessRate(%)": float(sample_row.get("PodSuccessRate(%)", 98.0)),
-        }
-        recent_logs = ["cgroup cpu throttling limit reached", "upstream request queue building"]
-
-        state = engine.agent.process_telemetry_tick(
-            predicted_fault="CPU_EXHAUSTION",
-            target_service=target_service,
-            confidence=0.96,
-            telemetry=telemetry_dict,
-            recent_logs=recent_logs,
-            autonomous_mode=True
-        )
-
-        # Verify full 6-node state machine completed
-        assert state["current_state"] == "VERIFIED"
-        assert state["proposed_plan"] is not None
-        assert state["proposed_plan"].selected_action == ActionType.SCALE_DEPLOYMENT
-        assert state["guardrail_result"].passed is True
-        assert state["execution_result"].status == "SUCCESS"
-        assert state["verification_result"]["status"] == "RECOVERED"
-        assert len(state["step_history"]) >= 5
+        rows = engine.replay
+        vector = rows[engine.meta["features"]].to_numpy()
+        scores = engine.classifier.predict_proba(vector)
+        index = next(i for i, score in enumerate(scores) if score[1] >= 0.75)
+        engine.current_tick_idx = index
+        tick = engine.get_next_tick()
+        assert tick["prediction"]["fault_class"] == "CPU_EXHAUSTION"
+        assert tick["agent_event"]["planned_action"] == ActionType.SCALE_DEPLOYMENT.value
+        assert tick["agent_event"]["verification_result"]["status"] == "SIMULATED"
+        assert tick["agent_event"]["verification_result"]["mttr_seconds"] is None
 
 
 class TestHumanInTheLoopFlow:
@@ -121,6 +94,7 @@ class TestHumanInTheLoopFlow:
 
         # 4. Confirm Kintsugi Gold Seam state is activated in Digital Twin
         dt_svc = engine.agent.k8s._digital_twin_state["services"][service]
-        assert dt_svc["is_verified_repaired"] is True
-        assert dt_svc["status"] == "VerifiedRepaired"
+        assert approval_result["verification"]["status"] == "SIMULATED"
+        assert dt_svc["is_verified_repaired"] is False
+        assert dt_svc["status"] == "Simulated"
         assert dt_svc["is_incident"] is False

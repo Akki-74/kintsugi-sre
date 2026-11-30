@@ -8,6 +8,7 @@ Dual-mode executor:
      digital twin replay and offline benchmark evaluation.
 """
 
+import os
 import time
 import logging
 from typing import Dict, Any, Optional
@@ -22,6 +23,7 @@ logger = logging.getLogger("Kintsugi.K8sAdapter")
 
 try:
     from kubernetes import client as k8s_client, config as k8s_config
+    from kubernetes.utils.quantity import parse_quantity
     K8S_SDK_AVAILABLE = True
 except ImportError:
     K8S_SDK_AVAILABLE = False
@@ -34,7 +36,8 @@ class KubernetesClusterAdapter:
         self.core_v1 = None
         self.mode = "DIGITAL_TWIN_SANDBOX"
 
-        if K8S_SDK_AVAILABLE:
+        self.live_requested = os.getenv("KINTSUGI_MODE", "replay").lower() == "live"
+        if self.live_requested and K8S_SDK_AVAILABLE:
             try:
                 try:
                     k8s_config.load_incluster_config()
@@ -49,7 +52,7 @@ class KubernetesClusterAdapter:
                     self.apps_v1 = k8s_client.AppsV1Api()
                     self.core_v1 = k8s_client.CoreV1Api()
                     # Quick connectivity test
-                    self.core_v1.list_namespace(timeout_seconds=2)
+                    self.apps_v1.list_namespaced_deployment("hipster", limit=1, _request_timeout=3)
                     logger.info(f"Connected to live Kubernetes cluster: mode={self.mode}")
             except Exception as e:
                 logger.info(f"Live Kubernetes unreachable ({e}). Initializing High-Fidelity Digital Twin Sandbox.")
@@ -77,162 +80,63 @@ class KubernetesClusterAdapter:
         """Runs dry_run='All' check against live cluster or sandbox."""
         if not self.is_connected:
             # Digital Twin verification
-            return plan.target_service in self._digital_twin_state["services"]
+            return not self.live_requested and plan.target_service in self._digital_twin_state["services"]
 
+        result = self._execute_live_k8s(plan, time.time(), dry_run="All")
+        return result.status == "SUCCESS"
+
+    def execute_remediation(self, plan):
+        self._last_snapshot_time = 0
+        if self.is_connected or self.live_requested:
+            return self._execute_live_k8s(plan, time.time())
+        return self._execute_digital_twin(plan, time.time())
+
+    def _execute_live_k8s(self, plan, timestamp, dry_run=None):
+        svc, ns, params = plan.target_service, plan.target_namespace, plan.parameters
+        options = {"dry_run": dry_run, "_request_timeout": 5}
+        action = plan.selected_action
+        status, message = "SUCCESS", action.value
         try:
-            ns = plan.target_namespace
-            svc = plan.target_service
-            if plan.selected_action == ActionType.SCALE_DEPLOYMENT:
-                body = {"spec": {"replicas": plan.parameters.replicas or 1}}
-                self.apps_v1.patch_namespaced_deployment_scale(name=svc, namespace=ns, body=body, dry_run="All")
-                return True
-            elif plan.selected_action == ActionType.PATCH_RESOURCES:
-                body = {
-                    "spec": {
-                        "template": {
-                            "spec": {
-                                "containers": [{
-                                    "name": "server",
-                                    "resources": {
-                                        "limits": {
-                                            "memory": f"{plan.parameters.memory_limit_mi}Mi"
-                                        }
-                                    }
-                                }]
-                            }
-                        }
-                    }
-                }
-                self.apps_v1.patch_namespaced_deployment(name=svc, namespace=ns, body=body, dry_run="All")
-                return True
-            return True
-        except Exception as e:
-            logger.warning(f"Dry run failed on live K8s: {e}")
-            return False
-
-    def execute_remediation(self, plan: RemediationPlan) -> RemediationExecutionResult:
-        """Executes the verified remediation plan."""
-        self._last_snapshot_time = 0.0
-        t_exec = time.time()
-
-        if self.is_connected:
-            return self._execute_live_k8s(plan, t_exec)
-        else:
-            return self._execute_digital_twin(plan, t_exec)
-
-    def _execute_live_k8s(self, plan: RemediationPlan, t_exec: float) -> RemediationExecutionResult:
-        ns = plan.target_namespace
-        svc = plan.target_service
-        try:
-            if plan.selected_action == ActionType.SCALE_DEPLOYMENT:
-                target_rep = plan.parameters.replicas or 2
-                body = {"spec": {"replicas": target_rep}}
-                self.apps_v1.patch_namespaced_deployment_scale(name=svc, namespace=ns, body=body)
-                msg = f"Scaled deployment '{svc}' to {target_rep} replicas in namespace '{ns}'."
-                return RemediationExecutionResult(
-                    action_type=plan.selected_action,
-                    target_service=svc,
-                    target_namespace=ns,
-                    executed_at=t_exec,
-                    status="SUCCESS",
-                    details={"replicas": target_rep, "mode": "LIVE_K8S"},
-                    message=msg
-                )
-
-            elif plan.selected_action == ActionType.PATCH_RESOURCES:
-                mem_str = f"{plan.parameters.memory_limit_mi or 512}Mi"
-                body = {
-                    "spec": {
-                        "template": {
-                            "spec": {
-                                "containers": [{"name": "server", "resources": {"limits": {"memory": mem_str}}}]
-                            }
-                        }
-                    }
-                }
-                self.apps_v1.patch_namespaced_deployment(name=svc, namespace=ns, body=body)
-                msg = f"Patched deployment '{svc}' memory limit to {mem_str} in namespace '{ns}'."
-                return RemediationExecutionResult(
-                    action_type=plan.selected_action,
-                    target_service=svc,
-                    target_namespace=ns,
-                    executed_at=t_exec,
-                    status="SUCCESS",
-                    details={"memory_limit": mem_str, "mode": "LIVE_K8S"},
-                    message=msg
-                )
-
-            elif plan.selected_action == ActionType.RESTART_POD:
-                # Rolling restart via annotation patch
-                patch_body = {
-                    "spec": {
-                        "template": {
-                            "metadata": {
-                                "annotations": {"kubectl.kubernetes.io/restartedAt": str(t_exec)}
-                            }
-                        }
-                    }
-                }
-                self.apps_v1.patch_namespaced_deployment(name=svc, namespace=ns, body=patch_body)
-                msg = f"Triggered zero-downtime rolling restart for deployment '{svc}' in namespace '{ns}'."
-                return RemediationExecutionResult(
-                    action_type=plan.selected_action,
-                    target_service=svc,
-                    target_namespace=ns,
-                    executed_at=t_exec,
-                    status="SUCCESS",
-                    details={"restarted_at": t_exec, "mode": "LIVE_K8S"},
-                    message=msg
-                )
-
-            elif plan.selected_action == ActionType.CORDON_AND_RELOCATE:
-                node = plan.parameters.target_node or "desktop-worker"
-                self.core_v1.patch_node(name=node, body={"spec": {"unschedulable": True}})
-                msg = f"Cordoned degraded node '{node}' and initiated pod eviction."
-                return RemediationExecutionResult(
-                    action_type=plan.selected_action,
-                    target_service=svc,
-                    target_namespace=ns,
-                    executed_at=t_exec,
-                    status="SUCCESS",
-                    details={"cordoned_node": node, "mode": "LIVE_K8S"},
-                    message=msg
-                )
-
-            elif plan.selected_action == ActionType.APPLY_TRAFFIC_SHAPING:
-                tout = plan.parameters.timeout_ms or 1000
-                msg = f"Configured client RPC timeout threshold to {tout}ms for {svc}."
-                return RemediationExecutionResult(
-                    action_type=plan.selected_action,
-                    target_service=svc,
-                    target_namespace=ns,
-                    executed_at=t_exec,
-                    status="SUCCESS",
-                    details={"timeout_ms": tout, "mode": "LIVE_K8S"},
-                    message=msg
-                )
-
+            if not self.is_connected:
+                raise RuntimeError("Kubernetes is unavailable")
+            supported = (ActionType.SCALE_DEPLOYMENT, ActionType.PATCH_RESOURCES, ActionType.RESTART_POD)
+            if action not in supported:
+                return RemediationExecutionResult(action_type=action, target_service=svc,
+                    target_namespace=ns, executed_at=timestamp, status="UNSUPPORTED",
+                    details={"mode": "LIVE_K8S"}, message=f"No live executor for {action.value}")
+            deployment = self.apps_v1.read_namespaced_deployment(svc, ns, _request_timeout=3)
+            body = {"metadata": {"resourceVersion": deployment.metadata.resource_version}}
+            patch = self.apps_v1.patch_namespaced_deployment
+            if action == ActionType.SCALE_DEPLOYMENT:
+                if params.replicas <= deployment.spec.replicas:
+                    raise ValueError("CPU remediation must increase the current replica count")
+                patch = self.apps_v1.patch_namespaced_deployment_scale
+                body["spec"] = {"replicas": params.replicas}
+            elif action == ActionType.RESTART_POD:
+                annotations = {"kubectl.kubernetes.io/restartedAt": str(timestamp)}
+                body["spec"] = {"template": {"metadata": {"annotations": annotations}}}
             else:
-                return RemediationExecutionResult(
-                    action_type=ActionType.NO_ACTION,
-                    target_service=svc,
-                    target_namespace=ns,
-                    executed_at=t_exec,
-                    status="SUCCESS",
-                    details={"mode": "LIVE_K8S"},
-                    message="No action required."
-                )
-
-        except Exception as e:
-            return RemediationExecutionResult(
-                action_type=plan.selected_action,
-                target_service=svc,
-                target_namespace=ns,
-                executed_at=t_exec,
-                status="FAILED",
-                details={"error": str(e), "mode": "LIVE_K8S"},
-                message=f"Live Kubernetes API error: {e}"
-            )
+                server = next((c for c in deployment.spec.template.spec.containers if c.name == "server"), None)
+                if server is None:
+                    raise ValueError("Deployment has no server container")
+                previous = server.resources.limits if server.resources and server.resources.limits else {}
+                limits = {}
+                if params.memory_limit_mi:
+                    limits["memory"] = f"{params.memory_limit_mi}Mi"
+                if params.cpu_limit_m:
+                    limits["cpu"] = f"{params.cpu_limit_m}m"
+                if not limits or any(k not in previous or parse_quantity(v) <= parse_quantity(previous[k])
+                                     for k, v in limits.items()):
+                    raise ValueError("Remediation must increase existing resource limits")
+                body["spec"] = {"template": {"spec": {"containers": [{"name": "server", "resources": {"limits": limits}}]}}}
+            if dry_run is None:
+                patch(svc, ns, body, dry_run="All", _request_timeout=5)
+            patch(svc, ns, body, **options)
+        except Exception as exc:
+            status, message = "FAILED", str(exc)
+        return RemediationExecutionResult(action_type=action, target_service=svc,
+            target_namespace=ns, executed_at=timestamp, status=status,
+            details={"mode": "LIVE_K8S"}, message=message)
 
     def _execute_digital_twin(self, plan: RemediationPlan, t_exec: float) -> RemediationExecutionResult:
         """High-fidelity in-memory state transition for demo & cloud replay."""
@@ -299,7 +203,7 @@ class KubernetesClusterAdapter:
         )
 
     def get_pod_logs(self, service: str, namespace: str = "hipster",
-                     tail_lines: int = 20) -> list[str]:
+                     tail_lines: int = 20, since_seconds=None) -> Optional[list[str]]:
         """Fetches the last N log lines from a service's first pod."""
         if not self.is_connected or not self.core_v1:
             return [f"[Digital Twin] No live logs available for {service}"]
@@ -307,22 +211,22 @@ class KubernetesClusterAdapter:
             pods = self.core_v1.list_namespaced_pod(
                 namespace=namespace,
                 label_selector=f"app={service}",
-                limit=1
+                _request_timeout=3
             )
             if not pods.items:
-                return [f"No pods found for service={service}"]
-            pod_name = pods.items[0].metadata.name
-            log_text = self.core_v1.read_namespaced_pod_log(
-                name=pod_name,
-                namespace=namespace,
-                container="server",
-                tail_lines=tail_lines,
-                timestamps=False
-            )
-            return [line for line in log_text.strip().split("\n") if line]
+                return None
+            lines = []
+            for pod in pods.items:
+                if pod.metadata.deletion_timestamp:
+                    continue
+                log_text = self.core_v1.read_namespaced_pod_log(
+                    name=pod.metadata.name, namespace=namespace, container="server",
+                    tail_lines=tail_lines, since_seconds=since_seconds, _request_timeout=3)
+                lines.extend(line for line in log_text.splitlines() if line)
+            return lines
         except Exception as e:
             logger.warning(f"Failed to fetch logs for {service}: {e}")
-            return [f"Error fetching logs: {e}"]
+            return None
 
     def get_live_service_state(self, namespace: str = "hipster") -> Dict[str, Dict[str, Any]]:
         """Reads real deployment replica counts and pod statuses from K8s API."""
@@ -392,7 +296,8 @@ class KubernetesClusterAdapter:
 
         if self.is_connected:
             self.get_live_service_state()
-            self.get_live_node_state()
+            # This namespaced agent cannot enumerate cluster nodes.
+            self._digital_twin_state["nodes"] = {}
 
         snap = {
             "mode": self.mode,

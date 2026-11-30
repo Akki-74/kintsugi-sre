@@ -36,7 +36,7 @@ const STAGE_DETAILS = {
     short: 'Ingest',
     icon: Activity,
     title: 'Node 1: Monitor Telemetry Ingestion',
-    role: 'Ingests 89-feature Z-scores, raw cgroup metrics, and Drain3 log templates at 1Hz.',
+    role: 'Ingests 89-feature Z-scores, raw cgroup metrics, and Regex log templates at 1Hz.',
     inputs: 'cgroups v2, eBPF metrics, container stderr/stdout, Prometheus scrape',
     outputs: 'Normalized feature vector, anomaly probability, TTE prediction',
     action: 'Dispatches LangGraph state machine when anomaly confidence >= 0.50'
@@ -393,7 +393,7 @@ export default function AgentConsole({
             {activePlan?.root_cause_summary ||
               activePlan?.reasoning_summary ||
               agentState?.diagnosis ||
-              'Monitoring 89-feature Z-score streams and Drain3 log templates across all 10 microservices in hipster namespace.'}
+              'Monitoring 89-feature Z-score streams and Regex log templates across all 10 microservices in hipster namespace.'}
           </p>
 
           {/* Syntax-Highlighted kubectl Dry-Run Command Preview */}

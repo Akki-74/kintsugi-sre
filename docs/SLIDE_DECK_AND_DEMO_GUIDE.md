@@ -1,3 +1,5 @@
+> Historical prototype walkthrough. Use the current Phase 1 report and remediation benchmark for measured results.
+
 # 🏺 Kintsugi-AI — Official Slide Deck & Video Demo Walkthrough Guide
 
 This document provides the **10-Slide Presentation Deck** and the **Step-by-Step Video Recording Script** for users and evaluators.

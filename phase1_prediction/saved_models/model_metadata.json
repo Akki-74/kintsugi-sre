@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-11-18T17:36:39Z",
+  "timestamp": "2026-11-30T20:43:25Z",
   "features": [
     "CpuUsage(m)",
     "CpuUsageRate(%)",
@@ -195,56 +195,317 @@
   "ablation_results": [
     {
       "model": "Baseline 0 (Prometheus Rules)",
-      "precision": 0.27,
-      "recall": 0.3495,
-      "macro_f1": 0.2816,
-      "anomaly_f1": 0.1683
+      "precision": 0.3087,
+      "recall": 0.3932,
+      "macro_f1": 0.3209,
+      "anomaly_f1": 0.1687
     },
     {
       "model": "Model 1 (IsolationForest)",
-      "precision": 0.2794,
-      "recall": 0.3643,
-      "macro_f1": 0.2782,
-      "anomaly_f1": 0.1889
+      "precision": 0.2262,
+      "recall": 0.3664,
+      "macro_f1": 0.2429,
+      "anomaly_f1": 0.1598
     },
     {
       "model": "Model 2 (Temporal XGBoost - Metrics)",
-      "precision": 0.5414,
-      "recall": 0.6141,
-      "macro_f1": 0.5706,
-      "anomaly_f1": 0.5789
+      "precision": 0.5119,
+      "recall": 0.5964,
+      "macro_f1": 0.5467,
+      "anomaly_f1": 0.5625
     },
     {
       "model": "Model 3 (Multi-Modal XGBoost)",
-      "precision": 0.7088,
-      "recall": 0.7189,
-      "macro_f1": 0.7132,
-      "anomaly_f1": 0.7225
+      "precision": 0.7073,
+      "recall": 0.7303,
+      "macro_f1": 0.7159,
+      "anomaly_f1": 0.7162
     }
   ],
   "regime_a": {
-    "mean_latency_sec": 87.6,
-    "top1_localization_pct": 66.7,
-    "detected_episodes": 17,
+    "mean_latency_sec": 50.2,
+    "top1_localization_pct": 58.3,
+    "detected_episodes": 15,
     "total_episodes": 24
   },
   "regime_b": {
-    "mean_lead_time_min": 4.7,
-    "mae_min": 0.71,
-    "r2_score": 0.846
+    "mean_lead_time_min": 6.6,
+    "mae_min": 0.72,
+    "r2_score": 0.856
   },
   "alert_quality": {
     "threshold_075": {
       "threshold": 0.75,
-      "false_alarms": 12,
-      "normal_hours": 7.0,
-      "fa_per_hour": 1.71
+      "false_alarms": 9,
+      "normal_hours": 5.3,
+      "fa_per_hour": 1.7
     },
     "threshold_085": {
       "threshold": 0.85,
-      "false_alarms": 9,
-      "normal_hours": 7.0,
-      "fa_per_hour": 1.28
+      "false_alarms": 8,
+      "normal_hours": 5.3,
+      "fa_per_hour": 1.51
+    }
+  },
+  "split_results": {
+    "test": {
+      "classification": {
+        "NORMAL": {
+          "precision": 0.9919564703099125,
+          "recall": 0.9926609848484849,
+          "f1-score": 0.9923086025322447,
+          "support": 4224.0
+        },
+        "CPU_EXHAUSTION": {
+          "precision": 0.8421052631578947,
+          "recall": 0.9142857142857143,
+          "f1-score": 0.8767123287671232,
+          "support": 35.0
+        },
+        "MEMORY_EXHAUSTION": {
+          "precision": 0.9230769230769231,
+          "recall": 1.0,
+          "f1-score": 0.96,
+          "support": 24.0
+        },
+        "DISK_EXHAUSTION": {
+          "precision": 0.7368421052631579,
+          "recall": 0.875,
+          "f1-score": 0.8,
+          "support": 16.0
+        },
+        "NETWORK_DEGRADATION": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1-score": 0.0,
+          "support": 21.0
+        },
+        "SERVICE_DISRUPTION_LOG": {
+          "precision": 0.75,
+          "recall": 0.6,
+          "f1-score": 0.6666666666666666,
+          "support": 20.0
+        },
+        "accuracy": 0.9850230414746544,
+        "macro avg": {
+          "precision": 0.7073301269679814,
+          "recall": 0.7303244498556998,
+          "f1-score": 0.7159479329943391,
+          "support": 4340.0
+        },
+        "weighted avg": {
+          "precision": 0.9835117821745746,
+          "recall": 0.9850230414746544,
+          "f1-score": 0.9841865903079228,
+          "support": 4340.0
+        }
+      },
+      "onset": {
+        "mean_latency_sec": 50.2,
+        "detected_episodes": 15,
+        "total_episodes": 24,
+        "localization_top1": 58.3,
+        "localization_top3": 62.5,
+        "latencies_list": [
+          63,
+          7,
+          65,
+          80,
+          79,
+          52,
+          82,
+          37,
+          35,
+          40,
+          34,
+          33,
+          60,
+          47,
+          39
+        ]
+      },
+      "exhaustion": {
+        "mae_min": 0.72,
+        "r2_score": 0.856,
+        "mean_lead_time_min": 6.6,
+        "warned_episodes": 5,
+        "total_episodes": 5,
+        "predictions": [
+          6.511025428771973,
+          6.399882793426514,
+          5.19351863861084,
+          2.469689130783081,
+          2.0949015617370605,
+          2.105238676071167,
+          1.341176986694336,
+          0.8693114519119263,
+          6.303191184997559,
+          6.535982131958008,
+          6.313106536865234,
+          4.840224266052246,
+          2.6095874309539795,
+          1.5896018743515015,
+          1.9195659160614014,
+          1.947429895401001,
+          6.397839546203613,
+          6.0864996910095215,
+          5.591334819793701,
+          4.553267478942871
+        ],
+        "ground_truth": [
+          7.0,
+          6.0,
+          5.0,
+          4.0,
+          3.0,
+          2.0,
+          1.0,
+          0.0,
+          7.0,
+          6.0,
+          5.0,
+          4.0,
+          3.0,
+          2.0,
+          1.0,
+          0.0,
+          7.0,
+          6.0,
+          5.0,
+          4.0
+        ]
+      },
+      "alert_quality": {
+        "threshold": 0.75,
+        "false_alarms": 9,
+        "normal_hours": 5.3,
+        "fa_per_hour": 1.7
+      }
+    },
+    "holdout": {
+      "classification": {
+        "NORMAL": {
+          "precision": 0.9962886597938144,
+          "recall": 0.9938296997120527,
+          "f1-score": 0.9950576606260296,
+          "support": 2431.0
+        },
+        "CPU_EXHAUSTION": {
+          "precision": 0.9230769230769231,
+          "recall": 0.9230769230769231,
+          "f1-score": 0.9230769230769231,
+          "support": 13.0
+        },
+        "MEMORY_EXHAUSTION": {
+          "precision": 0.75,
+          "recall": 0.75,
+          "f1-score": 0.75,
+          "support": 8.0
+        },
+        "DISK_EXHAUSTION": {
+          "precision": 0.7619047619047619,
+          "recall": 1.0,
+          "f1-score": 0.8648648648648649,
+          "support": 16.0
+        },
+        "NETWORK_DEGRADATION": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1-score": 0.0,
+          "support": 6.0
+        },
+        "SERVICE_DISRUPTION_LOG": {
+          "precision": 0.8571428571428571,
+          "recall": 1.0,
+          "f1-score": 0.9230769230769231,
+          "support": 6.0
+        },
+        "accuracy": 0.9903225806451613,
+        "macro avg": {
+          "precision": 0.7147355336530593,
+          "recall": 0.7778177704648294,
+          "f1-score": 0.7426793952741235,
+          "support": 2480.0
+        },
+        "weighted avg": {
+          "precision": 0.9908512360048776,
+          "recall": 0.9903225806451613,
+          "f1-score": 0.9904683356282973,
+          "support": 2480.0
+        }
+      },
+      "onset": {
+        "mean_latency_sec": 46.3,
+        "detected_episodes": 6,
+        "total_episodes": 8,
+        "localization_top1": 75.0,
+        "localization_top3": 75.0,
+        "latencies_list": [
+          45,
+          64,
+          50,
+          35,
+          53,
+          31
+        ]
+      },
+      "exhaustion": {
+        "mae_min": 1.1,
+        "r2_score": 0.609,
+        "mean_lead_time_min": 6.3,
+        "warned_episodes": 3,
+        "total_episodes": 3,
+        "predictions": [
+          6.3655924797058105,
+          6.440883636474609,
+          6.838486194610596,
+          5.0460052490234375,
+          2.639707326889038,
+          1.8896063566207886,
+          2.1670572757720947,
+          1.5560262203216553,
+          6.468506813049316,
+          6.629150390625,
+          4.91592264175415,
+          3.7535436153411865,
+          1.4961011409759521,
+          4.493667125701904,
+          3.8760573863983154,
+          3.591202735900879,
+          6.051994323730469,
+          6.003496170043945,
+          3.9086780548095703,
+          2.489933967590332
+        ],
+        "ground_truth": [
+          7.0,
+          6.0,
+          5.0,
+          4.0,
+          3.0,
+          2.0,
+          1.0,
+          0.0,
+          7.0,
+          6.0,
+          5.0,
+          4.0,
+          3.0,
+          2.0,
+          1.0,
+          0.0,
+          7.0,
+          6.0,
+          5.0,
+          4.0
+        ]
+      },
+      "alert_quality": {
+        "threshold": 0.75,
+        "false_alarms": 6,
+        "normal_hours": 3.3,
+        "fa_per_hour": 1.81
+      }
     }
   },
   "sarima_vs_xgboost": {
@@ -255,22 +516,19 @@
       "univariate_sarima": {
         "model_name": "SARIMA(1,1,1)x(1,0,1)_12",
         "type": "Classical Univariate Autoregressive Integrated Moving Average",
-        "mae_minutes": 6.5,
-        "rmse_minutes": 6.89,
-        "lead_time_minutes": 10.0,
-        "latency_per_tick_ms": 79.3,
-        "streaming_viability": "Unsuitable for 1Hz real-time loop (~180ms per tick introduces WebSocket lag)"
+        "mae_minutes": 3.58,
+        "rmse_minutes": 4.68,
+        "mean_predicted_tte_on_early_rows_minutes": 7.4,
+        "latency_per_tick_ms": 100.6
       },
       "multimodal_xgbregressor": {
         "model_name": "Multi-Modal XGBRegressor (Production Fast Brain)",
         "type": "Supervised Gradient Boosted Trees with Temporal & Log Features",
-        "mae_minutes": 0.71,
-        "rmse_minutes": 0.9,
-        "lead_time_minutes": 4.7,
-        "latency_per_tick_ms": 0.93,
-        "streaming_viability": "Production Ready (<1.5ms per tick allows line-rate 1Hz WebSocket streaming)"
+        "mae_minutes": 0.72,
+        "rmse_minutes": 0.87,
+        "mean_predicted_tte_on_early_rows_minutes": 5.2,
+        "latency_per_tick_ms": 0.95
       }
-    },
-    "engineering_conclusion": "Multi-Modal XGBRegressor outperforms univariate SARIMA by 74% lower MAE and provides 2.6 minutes longer lead time before container exhaustion. Crucially, XGBRegressor evaluates in <1.5ms per tick vs SARIMA's ~180ms, making XGBoost the only viable architecture for sub-second, multi-service Kubernetes telemetry streams."
+    }
   }
 }
