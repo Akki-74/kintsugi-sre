@@ -1,94 +1,70 @@
-# 🛠️ Cluster Lifecycle & Memory Runbook (16GB RAM Optimization)
-**Operational Runbook for Local 3-Node Kubernetes, Observability, and Kintsugi-AI**
+# Local Kubernetes lab
 
-This operational runbook provides quick PowerShell commands to pause, resume, and manage your local 3-node Kubernetes cluster (`desktop-control-plane`, `desktop-worker`, `desktop-worker2`) on resource-constrained development machines (such as 16GB RAM laptops/ThinkPads).
+Use replay for a demo without infrastructure. Use live mode to observe workloads and validate real Kubernetes actions. Commands below assume PowerShell, an active project Python environment and an existing local cluster reachable by `kubectl`.
 
----
+## Prepare the workload and monitoring
 
-## 💡 Overview & Memory Profile
-
-Running a full production-like microservices topology locally consumes significant system memory:
-- **3-Node Cluster (Docker Desktop / WSL2):** ~3.5 – 5.0 GB RAM
-- **10 OnlineBoutique Microservices (`hipster`):** ~800 MB – 1.2 GB RAM
-- **Prometheus + Grafana (`monitoring`):** ~1.0 – 1.5 GB RAM
-- **Kubernetes Web Dashboard (`kubernetes-dashboard`):** ~250 MB RAM
-- **Kintsugi-AI FastAPI + ML Fast Brain:** ~150 – 250 MB RAM
-
-By pausing the cluster containers when not actively conducting live cluster mutations, you can instantly recover **~5–7 GB of RAM** for other workloads, while the dashboard displays the Live Connection Gate.
-
----
-
-## ⏸️ 1. Pause Local Cluster (Free Up RAM)
-
-Run this block in PowerShell to cleanly shut down port-forwards and pause all 3 node containers without deleting pods, deployments, or cluster configuration:
+1. Start Docker Desktop or the runtime hosting your local cluster. Check the context before applying manifests. On the original Docker-backed lab, existing node containers were named `desktop-control-plane`, `desktop-worker` and `desktop-worker2`. Use `docker ps -a` to identify your own lab's containers.
+2. Install the sample deployments or use compatible lab workloads in `hipster`. The supplied samples are lightweight Python containers emitting example logs. They require a separately applied workload for a CPU or memory experiment.
+3. Install or reuse Prometheus with kube-state-metrics and container CPU/memory metrics. The collector looks for pods named after the tracked service and containers named `server` with resource limits.
 
 ```powershell
-# 1. Terminate all background kubectl port-forwards
-Get-Process kubectl -ErrorAction SilentlyContinue | Stop-Process -Force
-
-# 2. Pause the 3 Kubernetes node containers (preserves all deployments, etcd state, and pod configs)
-docker stop desktop-control-plane desktop-worker desktop-worker2
-
-Write-Host "✅ Kubernetes cluster paused. ~5-7 GB RAM freed!" -ForegroundColor Green
-```
-
-> **Note:** When the cluster is paused, the web dashboard displays the Live Cluster Connection Gate with quick 1-line resume instructions.
-
----
-
-## ▶️ 2. Resume Local Cluster Anytime
-
-When you are ready to resume live cluster chaos injection and real Kubernetes API remediation:
-
-```powershell
-# 1. Start the 3 physical node containers back up
-docker start desktop-control-plane desktop-worker desktop-worker2
-
-# 2. Re-apply Linux Kernel inotify optimization (prevents WSL2 TLS handshake timeouts)
-docker exec desktop-control-plane sysctl -w fs.inotify.max_user_instances=8192 fs.inotify.max_user_watches=524288
-
-# 3. Wait 10 seconds for kube-apiserver & kubelet to settle, then verify nodes
-Start-Sleep -Seconds 10
-kubectl get nodes -o wide
-
-# 4. Re-open minimized background port-forwards for Prometheus, Grafana, and K8s Dashboard
-Start-Process kubectl -ArgumentList "port-forward -n monitoring svc/monitoring-kube-prometheus-prometheus 9090:9090" -WindowStyle Minimized
-Start-Process kubectl -ArgumentList "port-forward -n monitoring svc/monitoring-grafana 3000:80" -WindowStyle Minimized
-Start-Process kubectl -ArgumentList "port-forward -n kubernetes-dashboard svc/kubernetes-dashboard 8443:443" -WindowStyle Minimized
-
-# 5. Launch the Kintsugi Command Center UI
-python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000
-```
-
----
-
-## 🔍 3. Verification & Diagnostic Commands
-
-Once the cluster is resumed, verify all services:
-
-```powershell
-# Check node readiness
+kubectl config current-context
 kubectl get nodes
-
-# Check 10 microservices in hipster namespace
-kubectl get pods -n hipster -o wide
-
-# Check monitoring stack
-kubectl get pods -n monitoring
-
-# Verify local backend API health
-curl http://localhost:8000/health
+kubectl apply -f k8s_manifests/sample_microservices.yaml
+kubectl get deployments,pods -n hipster
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm repo update
+helm upgrade --install monitoring prometheus-community/kube-prometheus-stack --namespace monitoring --create-namespace -f k8s_manifests/prom-values.yaml
+kubectl get services -n monitoring
 ```
 
----
+## Run the backend on the host
 
-## 🌐 4. Endpoint Reference Table
+Forward the Prometheus service in a separate terminal. Adjust the service name if the Helm release has another name.
 
-| Service | Local URL | Credentials / Notes |
-| :--- | :--- | :--- |
-| **Kintsugi SRE Command Center** | [http://localhost:8000/app/](http://localhost:8000/app/) | Live 10-Service Topology + Chaos Injection |
-| **Technical Architecture Slides** | [http://localhost:8000/app/slides.html](http://localhost:8000/app/slides.html) | Keyboard-navigable technical presentation deck |
-| **Prometheus Metrics & PromQL** | [http://localhost:9090](http://localhost:9090) | PromQL queries: `container_cpu_usage_seconds_total` |
-| **Grafana Observability** | [http://localhost:3000](http://localhost:3000) | User: `admin` / Password: `admin` |
-| **Kubernetes Dashboard** | [https://localhost:8443](https://localhost:8443) | Bearer Token via `admin-user` ServiceAccount |
-| **Render Cloud Production URL** | [https://kintsugi-ai.onrender.com/app/](https://kintsugi-ai.onrender.com/app/) | 24/7 Zero-Infrastructure Public Endpoint |
+```powershell
+kubectl -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 9090:9090
+```
+
+The backend uses the current kubeconfig on the host. Use credentials scoped to the lab. Generate a fresh token for this session, retain its value privately for the dashboard operator prompt and start the backend.
+
+```powershell
+$env:KINTSUGI_MODE = "live"
+$env:PROMETHEUS_URL = "http://127.0.0.1:9090"
+$env:KINTSUGI_OPERATOR_TOKEN = python -c "import secrets; print(secrets.token_urlsafe(32))"
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+In a second terminal, inspect `Invoke-RestMethod http://127.0.0.1:8000/api/status`. Confirm `live_mode`, `is_k8s_connected` and `prometheus_reachable` are true. Live mode starts in human approval. Keep workloads healthy for the first three consecutive minute buckets per service. A prediction can appear on the following eligible bucket. [Dashboard](http://127.0.0.1:8000/app/)
+
+## Run the agent in Kubernetes
+
+The [deployment](../k8s_manifests/kintsugi_agent.yaml) expects the application image to be accessible to the cluster. Build from the repository Dockerfile and load it into your local cluster or point the deployment at your own accessible image tag. Apply the [namespaced RBAC](../k8s_manifests/rbac.yaml) after creating `hipster`. For an upgrade from the older cluster-wide role, remove the obsolete `kintsugi-remediation-binding` ClusterRoleBinding after confirming the replacement RoleBinding is present.
+
+The deployment reads its operator token from key `token` in Secret `kintsugi-operator`. With the token environment variable set in the current shell, use the following on the intended lab context.
+
+```powershell
+kubectl apply -f k8s_manifests/rbac.yaml
+kubectl -n hipster create secret generic kintsugi-operator --from-literal="token=$env:KINTSUGI_OPERATOR_TOKEN" --dry-run=client -o yaml | kubectl apply -f -
+kubectl apply -f k8s_manifests/kintsugi_agent.yaml
+kubectl -n hipster rollout status deployment/kintsugi-ai-agent
+kubectl -n hipster port-forward svc/kintsugi-ai-service 8000:8000
+```
+
+Run one active agent during an experiment. The host backend, an in-cluster backend and the benchmark runner each maintain independent in-memory state and cooldowns.
+
+## Interpret runtime states
+
+| Observation | What to check |
+| --- | --- |
+| Backend responds but cluster is disconnected | Check the selected kubeconfig, API reachability and permission to list deployments in `hipster`. Restart the backend after restoring its startup connection. |
+| Prometheus is unreachable | Check the service or port-forward from the backend's network namespace. Inside a pod, use the monitoring service DNS name. |
+| Waiting for telemetry | Confirm consecutive minute buckets, CPU and memory limits, matching pod/container names and readable logs. |
+| Approval fails or expires | Inspect the latest plan, token, confidence, freshness, cooldown and server-side dry-run result. |
+| Patch succeeds but recovery is unverified | Inspect rollout generation, desired/updated/available replicas and fresh post-action samples. |
+| Scaling or resource increases are rejected | The live executor requires an increase from the current value within bounds. Disk relocation and traffic shaping are unsupported live. |
+
+To pause the lab, stop the backend and its port-forward in their respective terminals with Ctrl+C. Stop only the node containers or local cluster runtime belonging to this lab. Start a new server session with `KINTSUGI_MODE=replay` for offline use.
+
+[Paired live benchmark](REMEDIATION_BENCHMARK.md) · [Project setup](../README.md)
