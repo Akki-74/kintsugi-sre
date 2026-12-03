@@ -13,11 +13,26 @@ kubectl config current-context
 kubectl get nodes
 kubectl apply -f k8s_manifests/sample_microservices.yaml
 kubectl get deployments,pods -n hipster
+```
+
+For a fresh monitoring install, create the namespace and provision a Grafana credential. Retain the generated password in your password manager. If the Secret already exists, use the existing credential.
+
+```powershell
+kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+$grafanaPassword = python -c "import secrets; print(secrets.token_urlsafe(32))"
+kubectl -n monitoring create secret generic kintsugi-grafana-admin --from-literal=admin-user=admin --from-literal="admin-password=$grafanaPassword"
+```
+
+Install the monitoring stack using that Secret.
+
+```powershell
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 helm repo update
 helm upgrade --install monitoring prometheus-community/kube-prometheus-stack --namespace monitoring --create-namespace -f k8s_manifests/prom-values.yaml
 kubectl get services -n monitoring
 ```
+
+For an existing release installed with the earlier fixed password, rotate the active Grafana administrator password and set the same credential in `kintsugi-grafana-admin` before upgrading. Changing Helm values alone does not rotate a password stored in an existing Grafana database.
 
 ## Run the backend on the host
 
@@ -42,6 +57,8 @@ In a second terminal, inspect `Invoke-RestMethod http://127.0.0.1:8000/api/statu
 
 The [deployment](../k8s_manifests/kintsugi_agent.yaml) expects the application image to be accessible to the cluster. Build from the repository Dockerfile and load it into your local cluster or point the deployment at your own accessible image tag. Apply the [namespaced RBAC](../k8s_manifests/rbac.yaml) after creating `hipster`. For an upgrade from the older cluster-wide role, remove the obsolete `kintsugi-remediation-binding` ClusterRoleBinding after confirming the replacement RoleBinding is present.
 
+The agent uses the `kintsugi-sre-agent` service account to read pod logs and make authorized Kubernetes changes. The ten sample deployments write their logs to stdout and inherit the cluster’s service account token mounting policy. The shipped agent image runs as a non-root user. The deployment manifests leave container security settings to the image and cluster policy.
+
 The deployment reads its operator token from key `token` in Secret `kintsugi-operator`. With the token environment variable set in the current shell, use the following on the intended lab context.
 
 ```powershell
@@ -51,6 +68,8 @@ kubectl apply -f k8s_manifests/kintsugi_agent.yaml
 kubectl -n hipster rollout status deployment/kintsugi-ai-agent
 kubectl -n hipster port-forward svc/kintsugi-ai-service 8000:8000
 ```
+
+After starting the agent port-forward, open `http://127.0.0.1:8000/app/`. This serves the dashboard, API and telemetry through the same origin. If a reverse proxy returns a browser-origin error, check that FastAPI sees the public host, port and scheme on both HTTP requests and WebSocket upgrades.
 
 Run one active agent during an experiment. The host backend, an in-cluster backend and the benchmark runner each maintain independent in-memory state and cooldowns.
 

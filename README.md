@@ -97,9 +97,11 @@ docker build -t kintsugi-ai:local .
 docker run --rm -p 127.0.0.1:8000:8000 kintsugi-ai:local
 ```
 
-For live deployment, the agent uses the `hipster` namespace and the namespaced service account in the manifests. The sample workload contains ten lightweight deployments with Online Boutique service names. The topology shown in the dashboard is predefined. See the [cluster operations guide](docs/CLUSTER_OPERATIONS.md) for the host and in-cluster paths.
+For live deployment, the agent uses the `hipster` namespace and the namespaced service account in the manifests. The ten sample deployments emit logs and use the cluster defaults for service account token mounting. The monitoring chart reads its Grafana administrator credential from the Kubernetes Secret `kintsugi-grafana-admin` in `monitoring`. Create that Secret before installing the chart. The topology shown in the dashboard is predefined. See the [cluster operations guide](docs/CLUSTER_OPERATIONS.md) for the host and in-cluster paths.
 
 ## API and telemetry
+
+The dashboard uses the same origin for HTTP requests and telemetry. When a request includes an `Origin` header, the backend checks its scheme, hostname and port for both HTTP and WebSocket connections. Clients that omit `Origin` can still use the API. Live operator actions also require the bearer token.
 
 | Interface | Purpose |
 | --- | --- |
@@ -120,7 +122,7 @@ python -m pytest tests -q
 python scripts/test_remediation_agent.py
 ```
 
-For frontend development, run the FastAPI server on port 8000 in one terminal and the following in another. Vite listens on port 5143 and proxies API, plot and WebSocket requests to the backend. The production build copies the slide source from `frontend/public/` into `frontend/dist/`.
+For frontend development, run the FastAPI server on port 8000 in one terminal and the following in another. Open `http://127.0.0.1:5143` for the development dashboard. Both local servers bind to loopback. Vite proxies `/api`, `/plots` and `/ws` to FastAPI so the browser can use one origin throughout. The production build copies the slide source from `frontend/public/` into `frontend/dist/`.
 
 ```sh
 npm --prefix frontend ci

@@ -22,10 +22,9 @@ except ImportError:
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from fastapi import Depends, Header, HTTPException, FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Depends, Header, HTTPException, FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from backend.replay_engine import DigitalTwinReplayEngine
@@ -36,13 +35,18 @@ app = FastAPI(
     version="1.0.0"
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+def browser_origin_allowed(origin: Optional[str], scheme: str, host: str) -> bool:
+    # Native API clients can omit Origin. Browsers supply it for cross-origin
+    # fetches and WebSocket handshakes. Only the served dashboard needs access.
+    http_scheme = {"ws": "http", "wss": "https"}.get(scheme, scheme)
+    return origin is None or origin == f"{http_scheme}://{host}"
+
+
+@app.middleware("http")
+async def check_browser_origin(request: Request, call_next):
+    if not browser_origin_allowed(request.headers.get("origin"), request.url.scheme, request.headers.get("host", "")):
+        return JSONResponse({"detail": "Cross-origin browser access is disabled"}, status_code=403)
+    return await call_next(request)
 
 # Global replay & agent instance
 engine = DigitalTwinReplayEngine()
@@ -302,6 +306,9 @@ async def get_cluster_snapshot():
 # ──────────────────────────────────────────────────────────────────────────────
 @app.websocket("/ws/telemetry")
 async def websocket_telemetry_stream(websocket: WebSocket):
+    if not browser_origin_allowed(websocket.headers.get("origin"), websocket.url.scheme, websocket.headers.get("host", "")):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     await ensure_broadcaster()
 
@@ -331,4 +338,4 @@ async def websocket_telemetry_stream(websocket: WebSocket):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("backend.main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("backend.main:app", host="127.0.0.1", port=8000, reload=True)
